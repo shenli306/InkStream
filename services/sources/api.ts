@@ -253,16 +253,18 @@ export const downloadAndParseNovel = async (
     // 在途数量由 ratelimit 的全局闸门（默认 6）和 host 闸门共同决定喵~
     const isWanbenge = name.includes('完本阁');
     const isBqgui = name.includes('笔趣阁') || name.includes('bqgui');
+    const isAlicesw = name.includes('爱丽丝') || name.includes('alicesw');
 
-    // 完本阁维持 2，笔趣阁 20，其他源 10 喵~
-    const concurrency = isWanbenge ? 2 : (isBqgui ? 20 : 10);
+    // 完本阁维持 2，笔趣阁 20，爱丽丝书屋（镜像站要按页抓 HTML）压到 4，其他源 10 喵~
+    const concurrency = isWanbenge ? 2 : (isBqgui ? 20 : (isAlicesw ? 4 : 10));
     console.log(`[Download] Starting download with concurrency: ${concurrency} for ${name}喵~`);
 
     // 全局在途上限：并发越高，越要压住在途请求数喵~
     // 完本阁 / 全本文学这种整本 1000+ 章的，压到 4 更安全喵~
     const isQbwx = name.includes('全本文学') || name.includes('qbwx');
-    setMaxInflight(isWanbenge ? 2 : (isQbwx ? 4 : 6));
-    console.log(`[Download] Global in-flight cap: ${isWanbenge ? 2 : (isQbwx ? 4 : 6)}喵~`);
+    const inflight = isWanbenge ? 2 : (isQbwx ? 4 : (isAlicesw ? 4 : 6));
+    setMaxInflight(inflight);
+    console.log(`[Download] Global in-flight cap: ${inflight}喵~`);
 
     const limit = pLimit(concurrency); 
     let completed = 0;
@@ -287,7 +289,8 @@ export const downloadAndParseNovel = async (
             // Check by URL matching
             try {
               const urlMatch = (p.baseUrl && chapter.url?.includes(new URL(p.baseUrl).hostname)) || 
-                               (p.name === '完本阁' && chapter.url?.includes('jizai22.com'));
+                               (p.name === '完本阁' && chapter.url?.includes('jizai22.com')) ||
+                               (p.key === 'alicesw' && chapter.url?.includes('alicesw.cc'));
               return urlMatch;
             } catch {
               return false;

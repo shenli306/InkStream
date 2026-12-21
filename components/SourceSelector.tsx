@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Check } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   SOURCE_ENABLED_CONFIG,
   loadSourceConfig,
@@ -8,22 +8,31 @@ import {
   setSourceEnabled,
   SOURCE_UNAVAILABLE_REASONS,
 } from '../services/source';
-import { SpotlightCard } from './reactbits/SpotlightCard';
-import { AnimatedContent } from './reactbits/AnimatedContent';
-import { ClickSpark } from './reactbits/ClickSpark';
+import type { Novel } from '../types';
+import { SourceRankings } from './SourceRankings';
 import '../source-selector.css';
-import './reactbits/reactbits.css';
 
 interface SourceSelectorProps {
   onConfirm: () => void;
   onCancel: () => void;
+  /** 从榜单里点了某本书：交给 App 打开详情视图并下载 */
+  onPickNovel: (novel: Novel) => void;
+  /** 重新打开时直接落到这个书源的榜单页（从详情返回时用） */
+  initialSource?: string | null;
 }
 
 type AnimationPhase = 'entering' | 'open' | 'closing';
+type ViewDirection = 'none' | 'forward' | 'backward';
+
+interface SelectorView {
+  /** null = 书源列表；否则是正在查看榜单的书源名 */
+  name: string | null;
+  dir: ViewDirection;
+}
 
 const getInitialSources = () => {
   loadSourceConfig();
-  return PROVIDERS.map(provider => ({
+  return PROVIDERS.map((provider) => ({
     name: provider.name,
     enabled: SOURCE_ENABLED_CONFIG[provider.name] !== false,
     unavailableReason: SOURCE_UNAVAILABLE_REASONS[provider.name],
@@ -31,11 +40,13 @@ const getInitialSources = () => {
   }));
 };
 
-const SourceSelectorComponent: React.FC<SourceSelectorProps> = ({ onConfirm, onCancel }) => {
+const SourceSelectorComponent: React.FC<SourceSelectorProps> = ({ onConfirm, onCancel, onPickNovel, initialSource }) => {
   const [sources, setSources] = useState(getInitialSources);
   const [phase, setPhase] = useState<AnimationPhase>('entering');
+  const [view, setView] = useState<SelectorView>(() => ({ name: initialSource ?? null, dir: 'none' }));
   const closingRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => setPhase('open'));
@@ -54,102 +65,131 @@ const SourceSelectorComponent: React.FC<SourceSelectorProps> = ({ onConfirm, onC
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close(onCancel);
+      if (event.key === 'Escape') {
+        if (view.name !== null) {
+          setView({ name: null, dir: 'backward' });
+          return;
+        }
+        close(onCancel);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [close, onCancel]);
+  }, [close, onCancel, view.name]);
 
   const toggleSource = useCallback((name: string) => {
-    setSources(previous => previous.map(source => {
-      if (source.name !== name) return source;
-      if (source.unavailableReason) return source;
-      const enabled = !source.enabled;
-      setSourceEnabled(name, enabled);
-      return { ...source, enabled };
-    }));
+    setSources((previous) =>
+      previous.map((source) => {
+        if (source.name !== name) return source;
+        if (source.unavailableReason) return source;
+        const enabled = !source.enabled;
+        setSourceEnabled(name, enabled);
+        return { ...source, enabled };
+      })
+    );
+  }, []);
+
+  const openSource = useCallback((name: string) => {
+    setView({ name, dir: 'forward' });
+    window.requestAnimationFrame(() => {
+      sheetRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setView({ name: null, dir: 'backward' });
   }, []);
 
   const isOpen = phase === 'open';
   const isClosing = phase === 'closing';
+  const inSource = view.name !== null;
 
   return (
     <div
       className={`source-selector source-selector--${phase} relative w-full flex items-center justify-center`}
       aria-label="书源配置"
     >
-      <div className="source-selector__ambient" aria-hidden="true" />
-
-      <ClickSpark sparkCount={10} sparkRadius={34} sparkColor="#a5b4fc">
-        <button
-          type="button"
-          className="source-selector__confirm"
-          onClick={() => close(onConfirm)}
-          disabled={isClosing}
-          aria-label="确认书源配置"
-          title="确认书源配置"
-        >
-          <span className="source-selector__confirm-core">
-            <Check size={22} aria-hidden="true" />
-          </span>
-        </button>
-      </ClickSpark>
-
-      <div className="source-selector__rail source-selector__rail--top" aria-hidden="true" />
-      <div className="source-selector__rail source-selector__rail--bottom" aria-hidden="true" />
-
-      <div className="source-selector__panel">
-        <div className="source-selector__panel-surface">
-          <div className="flex items-center justify-center gap-3 mb-5">
-            <div className="flex-1 h-px bg-gradient-to-r from-transparent via-accent/50 to-accent/20" />
-            <h3 className="text-content-tertiary font-bold text-center text-[10px] uppercase tracking-[0.25em]">
-              书源配置
-            </h3>
-            <div className="flex-1 h-px bg-gradient-to-l from-transparent via-highlight/50 to-highlight/20" />
+      <div className="ss-sheet" ref={sheetRef} role="region" aria-label={inSource ? `${view.name} 排行榜单` : '书源列表'}>
+        <header className="ss-nav">
+          <div className="ss-nav__side ss-nav__side--leading">
+            {inSource ? (
+              <button type="button" className="ss-nav__back" onClick={goBack} aria-label="返回书源列表">
+                <ChevronLeft size={22} strokeWidth={2.4} aria-hidden="true" />
+                <span>书源</span>
+              </button>
+            ) : null}
           </div>
-
-          <AnimatedContent
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
-            stagger={45}
-            distance={22}
-            direction="up"
-          >
-            {sources.map((source) => (
-              <SpotlightCard
-                key={source.name}
-                className="source-selector__item flex items-center justify-between px-4 py-3.5 rounded-xl border border-faint surface-elevated hover:border-accent/30 transition-colors"
-                spotlightRadius={180}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className={`source-selector__status ${source.enabled ? 'source-selector__status--enabled' : ''}`} />
-                  <span className="min-w-0">
-                    <span className="block text-sm text-content-primary truncate">{source.name}</span>
-                    {(source.unavailableReason || source.description) && (
-                      <span className={`block mt-0.5 text-[10px] truncate ${source.unavailableReason ? 'text-state-danger/75' : 'text-content-tertiary'}`}>
-                        {source.unavailableReason || source.description}
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => toggleSource(source.name)}
-                    aria-pressed={source.enabled}
-                    aria-label={`${source.enabled ? '禁用' : '启用'}${source.name}`}
-                    className={`source-selector__toggle ${source.enabled ? 'source-selector__toggle--enabled' : ''}`}
-                    disabled={!isOpen || Boolean(source.unavailableReason)}
-                  >
-                    <span className="source-selector__toggle-knob" />
-                  </button>
-                </div>
-              </SpotlightCard>
-            ))}
-          </AnimatedContent>
-
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-            <span className="text-xs text-content-tertiary">点击左侧光圈确认</span>
+          <div className="ss-nav__center">
+            <h2 className="ss-nav__title">{inSource ? view.name : '书源'}</h2>
+            <p className="ss-nav__subtitle">{inSource ? '排行榜单 · 点击书籍即可下载' : '3068 书源管理'}</p>
           </div>
+          <div className="ss-nav__side ss-nav__side--trailing">
+            <button
+              type="button"
+              className="ss-nav__done"
+              onClick={() => close(onConfirm)}
+              disabled={isClosing}
+              aria-label="完成书源配置"
+            >
+              完成
+            </button>
+          </div>
+        </header>
+
+        <div className="ss-body">
+          {!inSource ? (
+            <div key="ss-list" className={`ss-stage ss-stage--${view.dir}`}>
+              <ul className="ss-list" aria-label="书源列表">
+                {sources.map((source, index) => {
+                  const dead = Boolean(source.unavailableReason);
+                  return (
+                    <li
+                      key={source.name}
+                      className="ss-row"
+                      style={{ '--i': index } as React.CSSProperties}
+                    >
+                      <button
+                        type="button"
+                        className="ss-row__main"
+                        onClick={() => openSource(source.name)}
+                        disabled={!isOpen || dead}
+                        aria-label={dead ? `${source.name}：${source.unavailableReason}` : `进入${source.name}排行榜单`}
+                      >
+                        <span className={`ss-row__glyph ${dead ? 'is-dead' : ''}`} aria-hidden="true">
+                          {source.name.slice(0, 1)}
+                        </span>
+                        <span className="ss-row__text">
+                          <span className="ss-row__title">{source.name}</span>
+                          {(source.unavailableReason || source.description) && (
+                            <span className={`ss-row__desc ${dead ? 'is-danger' : ''}`}>
+                              {source.unavailableReason || source.description}
+                            </span>
+                          )}
+                        </span>
+                        {!dead && <ChevronRight className="ss-row__chevron" size={17} aria-hidden="true" />}
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={source.enabled}
+                        aria-label={`${source.enabled ? '禁用' : '启用'}${source.name}`}
+                        className={`ss-toggle ${source.enabled ? 'is-on' : ''}`}
+                        onClick={() => toggleSource(source.name)}
+                        disabled={!isOpen || dead}
+                      >
+                        <span className="ss-toggle__knob" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="ss-hint">点击书源查看排行榜单 · 右侧开关控制聚合搜索</p>
+            </div>
+          ) : (
+            <div key={`ss-source:${view.name}`} className={`ss-stage ss-stage--${view.dir}`}>
+              <SourceRankings sourceName={view.name as string} onPickNovel={onPickNovel} />
+            </div>
+          )}
         </div>
       </div>
     </div>

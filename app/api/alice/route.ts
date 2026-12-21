@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services/sources/shared/aliceCrypto';
+import { fetchMirrorRankings, fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
 
 /**
  * 爱丽丝书屋服务端桥接喵~
@@ -11,6 +12,11 @@ import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services
  *   chapter  &no=章节号               → POST /api/v1/reader/ticket 拿票据，
  *                                       GET /api/v1/chapters/<no>（X-Reader-Token / X-Reader-Shield），
  *                                       content 为空时解开 content_encoded（见 shared/aliceCrypto.ts）
+ *
+ * 镜像站（alicesw.cc，HTML 渲染）的榜单 / 详情目录 / 正文：
+ *   rankings &type=&page=              → /rank/ 排行榜单（默认 total 总榜）
+ *   mirror-book &id=                   → /book/<id>.html + /index/<id>/?page=1..N
+ *   mirror-chapter &id=&cid=           → /book/<id>/<cid>.html 及同章 _n.html 分页
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -167,6 +173,35 @@ export async function GET(req: NextRequest) {
           title: data.title ?? data.display_title ?? '',
           content,
         },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    if (action === 'rankings') {
+      const type = (sp.get('type') || 'total').trim();
+      const page = Math.max(1, Number(sp.get('page') || 1) || 1);
+      const data = await fetchMirrorRankings(type, page);
+      return NextResponse.json({ ok: true, ...data }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'mirror-book') {
+      const id = (sp.get('id') || '').trim();
+      if (!/^\d+$/.test(id)) {
+        return NextResponse.json({ error: 'missing or invalid id' }, { status: 400 });
+      }
+      const data = await fetchMirrorBook(id);
+      return NextResponse.json({ ok: true, ...data }, { headers: { 'Cache-Control': 'no-store' } });
+    }
+
+    if (action === 'mirror-chapter') {
+      const id = (sp.get('id') || '').trim();
+      const cid = (sp.get('cid') || '').trim();
+      if (!/^\d+$/.test(id) || !/^\d+$/.test(cid)) {
+        return NextResponse.json({ error: 'missing or invalid id/cid' }, { status: 400 });
+      }
+      const data = await fetchMirrorChapter(id, cid);
+      return NextResponse.json(
+        { ok: true, title: data.title, content: data.content },
         { headers: { 'Cache-Control': 'no-store' } }
       );
     }

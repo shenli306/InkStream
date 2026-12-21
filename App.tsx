@@ -31,6 +31,10 @@ export default function App() {
   // 尺寸相关的分档全部交给 CSS（sm:/md:/max-sm:）与 @media (pointer: coarse)。
   // 3068 书源选择模式喵~
   const [showSourceSelector, setShowSourceSelector] = useState(false);
+  // 详情页是从搜索结果进来的，还是从书源榜单里点进来的（决定「返回」回到哪）
+  const [detailOrigin, setDetailOrigin] = useState<'search' | 'source'>('search');
+  // 从榜单点书后记下书源名：从详情返回时直接回到那个书源的榜单页
+  const [rankSourceName, setRankSourceName] = useState<string | null>(null);
   const [searchBoxTransform, setSearchBoxTransform] = useState({ scale: 1, opacity: 1, borderRadius: '2rem' });
 
   // 手机上就是「空首屏」那一种状态：没有结果、没进详情、没开书源面板。
@@ -163,6 +167,8 @@ export default function App() {
     setSelectedNovel(null);
     setError(null);
     setState(AppState.IDLE);
+    setDetailOrigin('search');
+    setRankSourceName(null);
   }, []);
 
   const handleSearch = async (e?: React.FormEvent) => {
@@ -174,6 +180,8 @@ export default function App() {
     if (query.trim() === '3068') {
       searchRequestIdRef.current += 1;
       setQuery('');
+      setDetailOrigin('search');
+      setRankSourceName(null);
       // 动画：搜索框从两边往中间回缩成圆
       setSearchBoxTransform({ scale: 0.08, opacity: 0, borderRadius: '50%' });
       
@@ -248,6 +256,18 @@ export default function App() {
         console.warn("Auto-fetch details failed", e);
       }
     }
+  };
+
+  // 从书源排行榜单里点了一本书：收起书源面板，直接打开详情（详情加载完就能点「开始抓取并打包」）
+  const handlePickFromRanking = (novel: Novel) => {
+    setDetailOrigin('source');
+    setRankSourceName(novel.sourceName || null);
+    setShowSourceSelector(false);
+    setSearchBoxTransform({ scale: 1, opacity: 1, borderRadius: '4rem' });
+    setSearchResults([]);
+    setError(null);
+    setState(AppState.PREVIEW);
+    void handleSelectNovel(novel);
   };
 
   const startDownloadProcess = async () => {
@@ -363,9 +383,16 @@ export default function App() {
   // 这是原来那个浮动返回按钮的行为，现在由灵动岛承担，所以两边必须一致。
   const leaveDetail = useCallback(() => {
     setSelectedNovel(null);
+    if (detailOrigin === 'source') {
+      // 从榜单进来的：回到书源面板（榜单页）
+      setState(AppState.IDLE);
+      setShowSourceSelector(true);
+      setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 50);
+      return;
+    }
     setState(AppState.PREVIEW);
     setTimeout(() => window.scrollTo({ top: scrollPosition, behavior: 'smooth' }), 50);
-  }, [scrollPosition]);
+  }, [detailOrigin, scrollPosition]);
 
   const handleIslandClick = useCallback(() => {
     // 详情页（含完成态）：岛就是返回入口，直接回搜索结果
@@ -433,15 +460,17 @@ export default function App() {
 
         {/* 小说搜索界面 */}
         <>
-            {/* Header */}
-            <div className={`text-center ${state !== AppState.IDLE ? 'scale-75 opacity-50 mb-4' : 'mb-6 sm:mb-12'}`} style={{ transition: 'transform 400ms cubic-bezier(0.4,0,0.2,1), opacity 400ms cubic-bezier(0.4,0,0.2,1)' }}>
-              <h1 className="heading-display text-gradient-heading mb-3 sm:mb-4 text-4xl sm:text-5xl md:text-6xl lg:text-8xl">
-                InkStream
-              </h1>
-              <p className="text-content-tertiary font-light max-w-xl mx-auto flex items-center justify-center gap-2 text-sm sm:text-xl">
-                全网搜书 · 智能分章 · EPUB 打包
-              </p>
-            </div>
+            {/* Header（书源面板打开时让位给书源/榜单页） */}
+            {!showSourceSelector && (
+              <div className={`text-center ${state !== AppState.IDLE ? 'scale-75 opacity-50 mb-4' : 'mb-6 sm:mb-12'}`} style={{ transition: 'transform 400ms cubic-bezier(0.4,0,0.2,1), opacity 400ms cubic-bezier(0.4,0,0.2,1)' }}>
+                <h1 className="heading-display text-gradient-heading mb-3 sm:mb-4 text-4xl sm:text-5xl md:text-6xl lg:text-8xl">
+                  InkStream
+                </h1>
+                <p className="text-content-tertiary font-light max-w-xl mx-auto flex items-center justify-center gap-2 text-sm sm:text-xl">
+                  全网搜书 · 智能分章 · EPUB 打包
+                </p>
+              </div>
+            )}
 
             {/* Search Input */}
             {state !== AppState.DOWNLOADING && state !== AppState.PARSING && state !== AppState.PACKING && !showSourceSelector && (
@@ -503,12 +532,16 @@ export default function App() {
                 <SourceSelector 
                   onConfirm={() => {
                     setShowSourceSelector(false);
+                    setRankSourceName(null);
                     setSearchBoxTransform({ scale: 1, opacity: 1, borderRadius: '4rem' });
                   }}
                   onCancel={() => {
                     setShowSourceSelector(false);
+                    setRankSourceName(null);
                     setSearchBoxTransform({ scale: 1, opacity: 1, borderRadius: '4rem' });
                   }}
+                  onPickNovel={handlePickFromRanking}
+                  initialSource={rankSourceName}
                 />
               </div>
             )}
@@ -551,14 +584,10 @@ export default function App() {
                     <CuteProgress state={state} progress={progressPercent} message={progressMessage} />
                   )}
                   <button
-                    onClick={() => { 
-                      setSelectedNovel(null); 
-                      setState(AppState.PREVIEW); 
-                      setTimeout(() => window.scrollTo({ top: scrollPosition, behavior: 'smooth' }), 50);
-                    }}
+                    onClick={leaveDetail}
                     className="mt-1 sm:mt-4 inline-flex items-center justify-center min-h-11 px-4 text-content-tertiary text-sm hover:text-content-primary hover:underline transition-all"
                   >
-                    返回搜索结果
+                    {detailOrigin === 'source' ? '返回书源榜单' : '返回搜索结果'}
                   </button>
                 </div>
 
@@ -643,7 +672,14 @@ export default function App() {
         {!selectedNovel && searchResults.length > 0 && (
           <div className="w-full grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 animate-enter-slide-up">
             {searchResults.map((item, idx) => (
-              <BookCard key={`${item.id}-${idx}-${item.sourceName}`} novel={item} onSelect={handleSelectNovel} />
+              <BookCard
+                key={`${item.id}-${idx}-${item.sourceName}`}
+                novel={item}
+                onSelect={(novel) => {
+                  setDetailOrigin('search');
+                  void handleSelectNovel(novel);
+                }}
+              />
             ))}
           </div>
         )}
@@ -668,5 +704,3 @@ export default function App() {
     </div>
   );
 }
-
-

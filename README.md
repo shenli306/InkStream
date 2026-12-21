@@ -60,7 +60,8 @@ components/
 ├── CuteProgress.tsx         取书进度条
 ├── Reader.tsx               阅读器
 ├── ReaderSettingsPanel.tsx  阅读设置面板
-├── SourceSelector.tsx       书源开关（localStorage 持久化）
+├── SourceSelector.tsx       书源管理面板（搜索框输入 `3068` 打开）：书源开关 + 点击书源进入排行榜单
+├── SourceRankings.tsx       书源排行榜单（分段切换榜单 / 分页 / 点击书籍直接进详情下载）
 ├── LightPillar.tsx          Three.js 光柱实验组件（当前未挂载，见 docs/lightpillar-analysis.md）
 ├── LightPillar.css          光柱组件样式（同上，当前未挂载）
 ├── reactbits/               react-bits 移植组件（AnimatedContent / ClickSpark / SpotlightCard）
@@ -95,7 +96,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 | `/api/browser-cover` | 封面查询（best-effort） |
 | `/api/gbk-search` | 关键词 GBK 编码后转发搜索（完本阁用） |
 | `/api/bqg` | 笔趣阁(GUI) 服务端桥接：apibi.cc 搜索 / 详情 / 目录 / 章节（AES 令牌 `enaes` 换取正文） |
-| `/api/alice` | 爱丽丝书屋服务端桥接：JSON API 搜索 / 目录 / 正文（阅读票据签名 + 密文解码） |
+| `/api/alice` | 爱丽丝书屋服务端桥接：JSON API 搜索 / 目录 / 正文（阅读票据签名 + 密文解码）；`action=rankings` / `mirror-book` / `mirror-chapter` 走 alicesw.cc 镜像的榜单 / 目录 / 正文 |
 | `/api/scraper/proxy` · `/api/scraper/extract` · `/api/scraper/gbk-search` | AdaptiveFetcher + SmartSelector 的自适应抓取三件套 |
 
 > 本地书库功能（`/api/list-downloads`、`/api/save-epub`、`/api/cover/[...file]`、`/downloads/[...file]`、`lib/paths.ts`）已移除：Vercel 文件系统只读，该功能在云端不可用。
@@ -110,13 +111,22 @@ sources/huanmengacg.json      Legado 书源规则样例
 | 书库阁 | http://www.shukuge.com | 仅 http；搜索 `/Search?wd=`，详情跳 `www.shukuge.info`；目录 `/book/ID/index.html`；章节页取内层 `#content` 避开嵌套翻页导航 |
 | 笔趣阁(GUI) | https://www.bqgicq.cc → apibi.cc | 旧 HTML 页失效，改走 apibi.cc JSON 接口（经 `/api/bqg`），AES 令牌取正文 |
 | 全本文学 | https://www.qbwx.org | 正则解析，不做 DOM |
-| 爱丽丝书屋 | https://www.alicesw.com | JSON API（经 `/api/alice`）：搜索 `/api/v1/search/books`、目录 `/api/v1/books/{id}/chapters`、正文 `/api/v1/chapters/{no}`；阅读票据签名 + `content_encoded` RC4 变体解码 |
+| 爱丽丝书屋 | https://www.alicesw.com | JSON API（经 `/api/alice`）：搜索 `/api/v1/search/books`、目录 `/api/v1/books/{id}/chapters`、正文 `/api/v1/chapters/{no}`；阅读票据签名 + `content_encoded` RC4 变体解码。镜像站 alicesw.cc 提供排行榜单（`/api/alice?action=rankings`）以及镜像书籍的详情 / 目录 / 正文（`mirror-book` / `mirror-chapter`，自动合并同章 `_n.html` 分页） |
 
 **代码保留但默认置灰**（`SOURCE_UNAVAILABLE_REASONS`）：顶点小说网（原域名 DNS 失效）。它仍可通过 `getProviderByName` 单独调用。
 
 > 爱丽丝书屋在部分网络环境下本机直连会超时：让**本机整机流量**走你自己的代理即可（浏览器侧的事），代码里不配置任何服务端代理；部署到 Vercel 后直连可达。
 
 书源开关存在 `localStorage` 的 `inkstream_source_config_v2`；新增书源：在 `services/sources/providers/` 写实现 → 在 `registry.ts` 的 `PROVIDERS` 注册 → 在 `services/sources/index.ts` 按需导出。
+
+### 书源管理 & 排行榜单（`3068`）
+
+搜索框输入 `3068` 打开「书源」面板（Apple Settings 风格的分组列表）：
+
+- 每行一个书源：右侧开关控制是否参与聚合搜索（`localStorage` 持久化）；置灰项显示不可用原因。
+- 点击书源行进入该源的**排行榜单**页：顶部滑动分段控件切换榜单类型（爱丽丝书屋：总榜 / 今日榜 / 本周榜 / 本月榜 / 新书榜 / 收藏榜 / 推荐榜 / 完结榜），底部上一页 / 下一页翻页，右上角刷新按钮清缓存重拉。
+- 点击榜单里的任意书籍：直接进入详情并自动拉取完整目录，点「开始抓取并打包」即可整本下载为 EPUB；详情页的返回按钮会回到刚才的榜单页（「返回书源榜单」），Esc / 返回「书源」可回书源列表。
+- 新增书源榜单：在 `SourceProvider` 上实现可选的 `rankings: RankingCapability`（`types` + `fetchPage(type, page)`，返回 `RankingPageData`）。
 
 ## 🛡️ 抓取层
 

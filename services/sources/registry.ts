@@ -23,7 +23,7 @@ export const SOURCE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   '完本阁': 'jizai22.com，GBK 搜索 + 全本目录',
   '书库阁': 'shukuge.com，搜索 /Search?wd=，正文直出',
   '笔趣阁(GUI)': 'apibi.cc 接口，AES 令牌取正文',
-  '爱丽丝书屋': 'alicesw.com 接口，密文正文 + 阅读票据',
+  '爱丽丝书屋': 'alicesw.com 接口 + alicesw.cc 镜像榜单，支持整本下载',
   '全本文学': 'qbwx.org，男频 / 女频全本小说，支持全文下载',
 };
 // 书源启用/禁用配置喵~ (所有书源均已启用)

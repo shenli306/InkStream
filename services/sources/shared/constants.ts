@@ -14,6 +14,8 @@ export const BQGUI_URL = 'https://www.bqgicq.cc';
 export const BQGUI_COVER_BASE = 'https://www.bqg360.cc';
 export const BQGUI_HOSTS = new Set(['www.bqgicq.cc', 'bqgicq.cc', 'www.bqgui.cc', 'bqgui.cc', 'apibi.cc', 'www.apibi.cc', 'www.bqg360.cc']);
 export const ALICESW_URL = 'https://www.alicesw.com';
+/** 爱丽丝书屋镜像站（HTML 渲染，主站 API 不可达时用，见 services/sources/server/aliceMirror.ts） */
+export const ALICESW_MIRROR_URL = 'https://www.alicesw.cc';
 export const QBWX_URL = 'https://www.qbwx.org';
 
 /** 搜索缓存：避免重复请求，5 分钟过期喵~ */

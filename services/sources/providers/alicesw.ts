@@ -15,10 +15,19 @@
  *
  * detailUrl 约定：`https://www.alicesw.com/books/<book_no>?id=<内部 id>`
  * （站点页面用 book_no，但目录接口要内部 id，所以把内部 id 存在 query 里）
+ *
+ * 排行榜单 / 镜像站（2026-12 新增）喵~
+ *   主站 API 在部分网络不可达，榜单和详情/目录/正文改走同源 /api/alice 的镜像 action
+ *   （alicesw.cc 是 HTML 站，解析在 services/sources/server/aliceMirror.ts）：
+ *     action=rankings&type=&page=   → 榜单页（total/day/week/month/new/saves/recommend/complete）
+ *     action=mirror-book&id=        → 详情 + 全部章节
+ *     action=mirror-chapter&id=&cid=→ 章节正文
+ *   镜像书籍的 detailUrl 形如 `https://www.alicesw.cc/book/<id>.html`，
+ *   章节 url 形如 `https://www.alicesw.cc/book/<id>/<cid>.html`。
  */
 import type { Novel, Chapter } from '../../../types';
-import type { SourceProvider } from '../shared/types';
-import { ALICESW_URL } from '../shared/constants';
+import type { SourceProvider, RankingCapability, RankingEntry, RankingPageData, RankingType } from '../shared/types';
+import { ALICESW_URL, ALICESW_MIRROR_URL } from '../shared/constants';
 import { fetchText, proxifyImage } from '../shared/fetcher';
 import { isRelevant } from '../shared/relevance';
 import { cleanChapterLines } from '../shared/textClean';
@@ -55,6 +64,67 @@ const fetchJson = async (path: string): Promise<any> => {
   } catch {
     throw new Error(`[AliceSw] 接口返回不是 JSON: ${text.slice(0, 60)}`);
   }
+};
+
+const statusFromLabel = (label: string): Novel['status'] => {
+  const s = (label || '').trim();
+  if (/完結|完结|completed|finished/i.test(s)) return 'Completed';
+  if (/連載|连载|serial|ongoing/i.test(s)) return 'Serializing';
+  return 'Unknown';
+};
+
+/** 爱丽丝书屋排行榜单（镜像站 alicesw.cc /rank/，标签统一简体） */
+const RANK_TYPES: RankingType[] = [
+  { key: 'total', label: '总榜' },
+  { key: 'day', label: '今日榜' },
+  { key: 'week', label: '本周榜' },
+  { key: 'month', label: '本月榜' },
+  { key: 'new', label: '新书榜' },
+  { key: 'saves', label: '收藏榜' },
+  { key: 'recommend', label: '推荐榜' },
+  { key: 'complete', label: '完结榜' },
+];
+
+const rankings: RankingCapability = {
+  types: RANK_TYPES,
+  fetchPage: async (type: string, page: number): Promise<RankingPageData> => {
+    const safePage = Math.max(1, Math.floor(Number(page) || 1));
+    const json = await fetchJson(`?action=rankings&type=${encodeURIComponent(type)}&page=${safePage}`);
+    const rawEntries: any[] = Array.isArray(json?.entries) ? json.entries : [];
+    const entries: RankingEntry[] = [];
+    rawEntries.forEach((raw, i) => {
+      const bookId = String(raw?.bookId ?? '').trim();
+      const title = cleanTitle(String(raw?.title ?? ''));
+      if (!bookId || !title) return;
+      const detailUrl = String(raw?.detailUrl || `${ALICESW_MIRROR_URL}/book/${bookId}.html`);
+      const statusLabel = String(raw?.statusLabel ?? '').trim();
+      entries.push({
+        rank: Number(raw?.rank) || i + 1,
+        novel: {
+          id: detailUrl,
+          title,
+          author: String(raw?.author ?? '').trim() || '未知',
+          description: String(raw?.description ?? '').trim(),
+          coverUrl: coverUrlOf(String(raw?.cover ?? '')),
+          tags: Array.isArray(raw?.tags) ? raw.tags.slice(0, 6).map(String) : [],
+          status: statusFromLabel(statusLabel),
+          detailUrl,
+          chapters: [],
+          sourceName: '爱丽丝书屋',
+        },
+        statusLabel,
+        words: String(raw?.words ?? '').trim(),
+        metric: String(raw?.metric ?? '').trim(),
+        updatedAt: String(raw?.updatedAt ?? '').trim(),
+      });
+    });
+    if (entries.length === 0) throw new Error('[AliceSw] 榜单为空');
+    return {
+      entries,
+      page: Number(json?.page) || safePage,
+      totalPages: Math.max(1, Number(json?.totalPages) || 1),
+    };
+  },
 };
 
 export const aliceswProvider: SourceProvider = {
@@ -114,6 +184,35 @@ export const aliceswProvider: SourceProvider = {
     return results;
   },
   getDetails: async (novel: Novel): Promise<Novel> => {
+    // 镜像站（alicesw.cc）书籍：服务端抓目录，返回全部章节喵~
+    const mirrorMatch = (novel.detailUrl || '').match(/alicesw\.cc\/book\/(\d+)\.html/);
+    if (mirrorMatch) {
+      const bookId = mirrorMatch[1];
+      const json = await fetchJson(`?action=mirror-book&id=${bookId}`);
+      const list: any[] = Array.isArray(json?.chapters) ? json.chapters : [];
+      const chapters: Chapter[] = [];
+      const seenUrls = new Set<string>();
+      list.forEach((c: any) => {
+        const url = String(c?.url ?? '').trim();
+        const title = String(c?.title ?? '').trim();
+        if (!url || !title || seenUrls.has(url)) return;
+        seenUrls.add(url);
+        chapters.push({ number: chapters.length + 1, title, url });
+      });
+      if (chapters.length === 0) throw new Error('[AliceSw] 镜像目录为空');
+      const book = json?.book || {};
+      return {
+        ...novel,
+        title: novel.title || String(book.title ?? '').trim(),
+        author: novel.author && novel.author !== '未知' ? novel.author : String(book.author ?? '').trim() || '未知',
+        description: novel.description || String(book.description ?? '').trim(),
+        coverUrl: novel.coverUrl || coverUrlOf(String(book.cover ?? '')),
+        tags: novel.tags && novel.tags.length ? novel.tags : Array.isArray(book.tags) ? book.tags.slice(0, 6).map(String) : [],
+        status: novel.status !== 'Unknown' ? novel.status : statusFromLabel(String(book.statusLabel ?? '')),
+        chapters,
+      };
+    }
+
     let internalId = '';
     try {
       const u = new URL(novel.detailUrl);
@@ -151,6 +250,15 @@ export const aliceswProvider: SourceProvider = {
     return { ...novel, chapters };
   },
   getChapterContent: async (chapter: Chapter): Promise<string> => {
+    // 镜像站章节：服务端抓取并合并同一章的分页（_2.html/_3.html…）喵~
+    const mirror = (chapter.url || '').match(/alicesw\.cc\/book\/(\d+)\/(\d+)(?:_\d+)?\.html/);
+    if (mirror) {
+      const json = await fetchJson(`?action=mirror-chapter&id=${mirror[1]}&cid=${mirror[2]}`);
+      const content = typeof json?.content === 'string' ? json.content : '';
+      if (!content) throw new Error('[AliceSw] 镜像章节正文为空');
+      return content;
+    }
+
     const m = (chapter.url || '').match(/\/read\/(\d+)/) || (chapter.url || '').match(/\/(\d+)(?:\.html)?$/);
     const chapterNo = m?.[1];
     if (!chapterNo) throw new Error('[AliceSw] 章节链接里没有章节号');
@@ -164,4 +272,5 @@ export const aliceswProvider: SourceProvider = {
       .filter(l => l.length > 0 && !/^(爱丽丝书屋|alicesw\.com|www\.alicesw\.com)$/i.test(l));
     return lines.join('\n\n');
   },
+  rankings,
 };
