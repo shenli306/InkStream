@@ -266,20 +266,6 @@ export default function App() {
     setError(null);
 
     try {
-      // 0. If Local Novel, just download directly
-      if (selectedNovel.sourceName === '本地书库' && selectedNovel.detailUrl) {
-        const a = document.createElement('a');
-        a.href = selectedNovel.detailUrl;
-        a.download = selectedNovel.id; // filename
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setProgressPercent(100);
-        setProgressMessage("\u4e0b\u8f7d\u5b8c\u6210\uff0c\u5df2\u4fdd\u5b58\u81f3\u4e0b\u8f7d\u76ee\u5f55");
-        setState(AppState.COMPLETE);
-        return;
-      }
-
       // 1. Get Detailed Metadata & Download Link
       let novelWithLink = selectedNovel;
       // Force fetch details if description is missing (likely incomplete data) or chapters are empty
@@ -559,7 +545,7 @@ export default function App() {
                       className="w-full btn-primary py-3.5 sm:py-4 text-base sm:text-lg hover:scale-[1.02] active:scale-95 focus-visible:ring-2 focus-visible:ring-accent/50"
                     >
                       <Download size={20} />
-                      {selectedNovel.sourceName === '本地书库' ? "下载本地文件" : (state === AppState.COMPLETE ? "下载完成 (点击再次下载)" : "开始抓取并打包")}
+                      {state === AppState.COMPLETE ? "下载完成 (点击再次下载)" : "开始抓取并打包"}
                     </button>
                   ) : (
                     <CuteProgress state={state} progress={progressPercent} message={progressMessage} />
@@ -682,6 +668,5 @@ export default function App() {
     </div>
   );
 }
-
 
 

@@ -2,27 +2,29 @@
  * 书源注册表喵~
  *
  * PROVIDERS 是「参与聚合搜索」的书源集合；
- * 注意 wanbenge / dingdian 虽然未列入 PROVIDERS，
+ * 注意 dingdian 虽然未列入 PROVIDERS，
  * 但可通过 getProviderByName 按名字取到（见 ../api.ts）。
+ * wanbenge 已转正：域名 jizai22.com 可达，搜索走 GBK /api/gbk-search，正文走 /api/proxy。
  * alicesw 已转正：站点本身可达（check-host 18 节点里 17 个 200），
  * 之前置灰只是因为本机直连超时，部署环境没这个问题喵~
  */
 import type { SourceProvider } from './shared/types';
+import { wanbengeProvider } from './providers/wanbenge';
 import { shukugeProvider } from './providers/shukuge';
 import { bqguiProvider } from './providers/bqgui';
-import { localProvider } from './providers/local';
 import { qbwxProvider } from './providers/qbwx';
 import { aliceswProvider } from './providers/alicesw';
 
-export const PROVIDERS: SourceProvider[] = [shukugeProvider, bqguiProvider, qbwxProvider, aliceswProvider, localProvider];
+export const PROVIDERS: SourceProvider[] = [wanbengeProvider, shukugeProvider, bqguiProvider, qbwxProvider, aliceswProvider];
 export const SOURCE_UNAVAILABLE_REASONS: Readonly<Record<string, string>> = {
-  '完本阁': '域名不可达',
   '顶点小说网': '原域名 DNS 已失效',
 };
 export const SOURCE_DESCRIPTIONS: Readonly<Record<string, string>> = {
-  '爱丽丝书屋': '成人向书库，图片 CDN 与正文均可直连，纯前端解析',
-  '本地书库': '仅搜索已添加的本地文件',
-  '全本文学': '男频 / 女频全本小说，支持全文下载',
+  '完本阁': 'jizai22.com，GBK 搜索 + 全本目录',
+  '书库阁': 'shukuge.com，搜索 /Search?wd=，正文直出',
+  '笔趣阁(GUI)': 'apibi.cc 接口，AES 令牌取正文',
+  '爱丽丝书屋': 'alicesw.com 接口，密文正文 + 阅读票据',
+  '全本文学': 'qbwx.org，男频 / 女频全本小说，支持全文下载',
 };
 // 书源启用/禁用配置喵~ (所有书源均已启用)
 export const SOURCE_ENABLED_CONFIG: Record<string, boolean> = {
@@ -32,7 +34,6 @@ export const SOURCE_ENABLED_CONFIG: Record<string, boolean> = {
   '笔趣阁(GUI)': true,
   '爱丽丝书屋': true,
   '全本文学': true,
-  '本地书库': true
 };
 
 /**

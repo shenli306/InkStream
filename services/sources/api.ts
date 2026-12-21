@@ -15,7 +15,6 @@ import { setMaxInflight } from './shared/ratelimit';
 import { wanbengeProvider } from './providers/wanbenge';
 import { dingdianProvider } from './providers/dingdian';
 import { aliceswProvider } from './providers/alicesw';
-import { localProvider } from './providers/local';
 import { shukugeProvider } from './providers/shukuge';
 import { bqguiProvider } from './providers/bqgui';
 import { qbwxProvider } from './providers/qbwx';
@@ -112,8 +111,7 @@ export const searchNovel = async (keyword: string, source: any = 'auto', respect
   });
   console.log(`[Search] Total raw results: ${allNovels.length}喵~`);
 
-  const localNovels = allNovels.filter(n => n.sourceName === '本地书库');
-  const networkNovels = allNovels.filter(n => n.sourceName !== '本地书库');
+  const networkNovels = allNovels;
 
   // Group network novels by title + author + source to avoid duplicate entries from SAME source
   const networkNovelsByBook: Record<string, Novel[]> = {};
@@ -161,25 +159,13 @@ export const searchNovel = async (keyword: string, source: any = 'auto', respect
       };
   });
 
-  const filteredNetworkNovels = mergedNetworkNovels.filter(netNovel => {
-    const isLocal = localNovels.some(localNovel => {
-      const titleMatch = localNovel.title.trim().toLowerCase() === netNovel.title.trim().toLowerCase();
-      const authorMatch = localNovel.author.toLowerCase() === netNovel.author.toLowerCase() || 
-                         localNovel.author === '未知' || 
-                         netNovel.author === '未知';
-      return titleMatch && authorMatch;
-    });
-    return !isLocal;
-  });
-
   // Final filtering to ensure relevance
-  return [...localNovels, ...filteredNetworkNovels].filter(n => isRelevant(n.title, n.author, keyword));
+  return mergedNetworkNovels.filter(n => isRelevant(n.title, n.author, keyword));
 }
 
 const getProviderByName = (name: string): SourceProvider | undefined => {
   const registered = PROVIDERS.find(provider => name.includes(provider.name) || name.includes(provider.key));
   if (registered) return registered;
-  if (name.includes('本地书库')) return localProvider;
   if (name.includes('完本阁')) return wanbengeProvider;
   if (name.includes('书库阁')) return shukugeProvider;
   if (name.includes('顶点小说网')) return dingdianProvider;

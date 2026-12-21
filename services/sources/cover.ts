@@ -67,11 +67,8 @@ export const generatePlaceholderCover = (title: string, author: string): string 
  */
 export const fetchCoverFromOtherSources = async (novel: Novel): Promise<string | null> => {
   console.log(`[Cover] 正在为《${novel.title}》尝试从其他源抓取封面喵~`);
-  // 排除掉已经确认为空的本地书库
-  const otherProviders = PROVIDERS.filter(p => p.key !== 'local');
-  
   // 并发搜索，提高效率喵~
-  const searchPromises = otherProviders.map(async (provider) => {
+  const searchPromises = PROVIDERS.map(async (provider) => {
     try {
       const results = await provider.search(novel.title);
       const match = results.find(n => n.title === novel.title && 

@@ -10,7 +10,9 @@ export const SHIJIEMINGZHU_URL = 'https://www.shijiemingzhu.com';
 export const SHUKUGE_URL = 'http://www.shukuge.com';
 export const DINGDIAN_URL = 'https://www.23ddw.net';
 export const BQGUI_URL = 'https://www.bqgicq.cc';
-export const BQGUI_HOSTS = new Set(['www.bqgicq.cc', 'bqgicq.cc', 'www.bqgui.cc', 'bqgui.cc']);
+/** 笔趣阁(GUI) apibi.cc 接口配套的封面域名（/bookimg/{id/1000}/{id}.jpg）喵~ */
+export const BQGUI_COVER_BASE = 'https://www.bqg360.cc';
+export const BQGUI_HOSTS = new Set(['www.bqgicq.cc', 'bqgicq.cc', 'www.bqgui.cc', 'bqgui.cc', 'apibi.cc', 'www.apibi.cc', 'www.bqg360.cc']);
 export const ALICESW_URL = 'https://www.alicesw.com';
 export const QBWX_URL = 'https://www.qbwx.org';
 
@@ -19,4 +21,4 @@ export const searchCache = new Map<string, { results: Novel[]; timestamp: number
 export const CACHE_DURATION = 5 * 60 * 1000; // 5分钟喵~
 
 /** 站点标识 */
-export type SourceKey = 'wanbenge' | 'local' | 'shukuge' | 'dingdian' | 'bqgui' | 'alicesw' | 'qbwx';
+export type SourceKey = 'wanbenge' | 'shukuge' | 'dingdian' | 'bqgui' | 'alicesw' | 'qbwx';

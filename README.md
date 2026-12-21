@@ -76,11 +76,10 @@ services/
     ├── api.ts               搜索 / 详情 / 下载聚合：限流、重试、可取消
     ├── smart.ts             规则驱动的智能抓取（走 scrapling）
     ├── cover.ts             封面获取与占位图
-    ├── providers/           七个书源实现
+    ├── providers/           六个书源实现（wanbenge / shukuge / bqgui / alicesw / qbwx / dingdian）
     └── shared/              常量、类型、DOM、抓取、限流、缓存、文本清洗
 scrapling/                    自适应抓取基础设施（SmartSelector / AdaptiveFetcher / SelectorRegistry / ElementTracker）
 hooks/useReaderSettings.ts    阅读设置（localStorage 持久化）
-lib/paths.ts                  downloads 目录定位（Vercel 只读时回退 /tmp）
 utils/cover.ts                封面 URL 解析
 types.ts                      Novel / Chapter / AppState
 sources/huanmengacg.json      Legado 书源规则样例
@@ -94,11 +93,12 @@ sources/huanmengacg.json      Legado 书源规则样例
 | `/api/browser-search` | 服务端抓搜索页 + 各书源解析（GBK / GB18030 编码判定） |
 | `/api/browser-details` | 书籍详情抓取（反爬检测 + 编码判定） |
 | `/api/browser-cover` | 封面查询（best-effort） |
-| `/api/gbk-search` | 关键词 GBK 编码后转发搜索 |
-| `/api/list-downloads` | 列出 `downloads/` 下的 EPUB —— 本地书库的数据源 |
-| `/api/save-epub` | EPUB 落盘 |
-| `/api/cover/[...file]` | 从已下载的 EPUB 中提取封面 |
+| `/api/gbk-search` | 关键词 GBK 编码后转发搜索（完本阁用） |
+| `/api/bqg` | 笔趣阁(GUI) 服务端桥接：apibi.cc 搜索 / 详情 / 目录 / 章节（AES 令牌 `enaes` 换取正文） |
+| `/api/alice` | 爱丽丝书屋服务端桥接：JSON API 搜索 / 目录 / 正文（阅读票据签名 + 密文解码） |
 | `/api/scraper/proxy` · `/api/scraper/extract` · `/api/scraper/gbk-search` | AdaptiveFetcher + SmartSelector 的自适应抓取三件套 |
+
+> 本地书库功能（`/api/list-downloads`、`/api/save-epub`、`/api/cover/[...file]`、`/downloads/[...file]`、`lib/paths.ts`）已移除：Vercel 文件系统只读，该功能在云端不可用。
 
 ## 🔌 书源
 
@@ -106,13 +106,13 @@ sources/huanmengacg.json      Legado 书源规则样例
 
 | 书源 | 站点 | 备注 |
 |---|---|---|
-| 书库阁 | http://www.shukuge.com | 章节页 `#content` 有嵌套导航，已做残渣清洗 |
-| 笔趣阁(GUI) | https://www.bqgicq.cc | 多域名备份（`BQGUI_HOSTS`） |
+| 完本阁 | https://www.jizai22.com | GBK 搜索 `/api/gbk-search`；详情 / 目录 / 正文走 `/api/proxy`（GB18030）；正文容器 `#htmlContent`，过滤站群广告行 |
+| 书库阁 | http://www.shukuge.com | 仅 http；搜索 `/Search?wd=`，详情跳 `www.shukuge.info`；目录 `/book/ID/index.html`；章节页取内层 `#content` 避开嵌套翻页导航 |
+| 笔趣阁(GUI) | https://www.bqgicq.cc → apibi.cc | 旧 HTML 页失效，改走 apibi.cc JSON 接口（经 `/api/bqg`），AES 令牌取正文 |
 | 全本文学 | https://www.qbwx.org | 正则解析，不做 DOM |
-| 爱丽丝书屋 | https://www.alicesw.com | 成人向书库；搜索页 1~3 并发抓取、全量目录 `/other/chapters/id/{id}.html`，正文同时兼容桌面与 WAP 两套模板 |
-| 本地书库 | `downloads/` | 只搜已下载文件，数据来自 `/api/list-downloads` |
+| 爱丽丝书屋 | https://www.alicesw.com | JSON API（经 `/api/alice`）：搜索 `/api/v1/search/books`、目录 `/api/v1/books/{id}/chapters`、正文 `/api/v1/chapters/{no}`；阅读票据签名 + `content_encoded` RC4 变体解码 |
 
-**代码保留但默认置灰**（`SOURCE_UNAVAILABLE_REASONS`）：完本阁（`.jizai22.com` 域名不可达）、顶点小说网（原域名 DNS 失效）。它们仍可通过 `getProviderByName` 单独调用。
+**代码保留但默认置灰**（`SOURCE_UNAVAILABLE_REASONS`）：顶点小说网（原域名 DNS 失效）。它仍可通过 `getProviderByName` 单独调用。
 
 > 爱丽丝书屋在部分网络环境下本机直连会超时：让**本机整机流量**走你自己的代理即可（浏览器侧的事），代码里不配置任何服务端代理；部署到 Vercel 后直连可达。
 
@@ -151,7 +151,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 
 `vercel.json` 已配好 CORS 与安全响应头。
 
-> 📌 **Serverless 文件系统只读**：只有 `/tmp` 可写，`lib/paths.ts` 会自动回退。所以 `/api/save-epub` 与 `/api/list-downloads` 在云端是**临时**的（实例重启即丢）；EPUB 自身在前端生成，用户下载不受影响。
+> 📌 **Serverless 文件系统只读**：EPUB 在前端用 JSZip 生成，用户直接下载，不依赖服务端写盘；原本写 `downloads/` 的本地书库功能已移除。
 
 ## 📄 License
 
