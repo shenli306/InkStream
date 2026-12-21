@@ -12,6 +12,41 @@ import { cleanChapterLines } from '../shared/textClean';
 
 export const ALICE_MIRROR_BASE = 'https://www.alicesw.cc';
 
+/**
+ * 镜像站对数据中心出口（Vercel 等）会间歇性返回 503/403，本机出口则正常。
+ * 所以按「主机回退 + 重试退避 + Cookie 回带」的方式抓，主机按可达性依次尝试：
+ * www.alicesw.cc → alicesw.cc（301 到 www）→ www.alicesw.com（主站，同一套 HTML 结构）。
+ */
+const ALICE_MIRROR_HOSTS: string[] = [
+  'https://www.alicesw.cc',
+  'https://alicesw.cc',
+  'https://www.alicesw.com',
+];
+
+/** 从镜像站响应里拿到的 Cookie 回带，避免被限流/风控拦 */
+const cookieJar = new Map<string, string>();
+
+/** 记住最近一次成功可用的主机，下次优先试它（数据中心出口常对单一主机限流） */
+let preferredHostIndex = 0;
+
+function keepCookies(res: Response): void {
+  const list =
+    typeof (res.headers as any).getSetCookie === 'function'
+      ? (res.headers as any).getSetCookie()
+      : [res.headers.get('set-cookie')].filter((v): v is string => !!v);
+  for (const raw of list) {
+    const first = raw.split(';')[0] || '';
+    const eq = first.indexOf('=');
+    if (eq > 0) cookieJar.set(first.slice(0, eq).trim(), first.slice(eq + 1).trim());
+  }
+}
+
+function cookieHeader(): string {
+  return Array.from(cookieJar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
 /** 榜单类型（镜像站标签为繁体，这里统一成简体展示） */
 export const ALICE_RANK_TYPES: ReadonlyArray<{ key: string; label: string }> = [
   { key: 'total', label: '总榜' },
@@ -58,39 +93,63 @@ export interface MirrorChapterLink {
 
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
-const TIMEOUT_MS = 12000;
-const INDEX_CONCURRENCY = 6;
+const TIMEOUT_MS = 8000;
+const INDEX_CONCURRENCY = 5;
 const MAX_INDEX_PAGES = 600;
 const MAX_CHAPTER_SUBPAGES = 30;
 
-async function fetchHtml(url: string): Promise<string> {
-  let lastErr: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
-    try {
-      const res = await fetch(url, {
-        headers: {
-          'User-Agent': DESKTOP_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'zh-CN,zh;q=0.9',
-          Referer: `${ALICE_MIRROR_BASE}/`,
-        },
-        signal: ctl.signal,
-        cache: 'no-store',
-        redirect: 'follow',
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const html = await res.text();
-      if (!html || html.length < 200) throw new Error('empty body');
-      return html;
-    } catch (e: any) {
-      lastErr = e;
-    } finally {
-      clearTimeout(timer);
+async function fetchHtml(pathAndQuery: string): Promise<string> {
+  const rotated = ALICE_MIRROR_HOSTS.map((_, i) => i)
+    .sort((a, b) => {
+      const da = Math.abs(a - preferredHostIndex);
+      const db = Math.abs(b - preferredHostIndex);
+      return da - db;
+    })
+    .map((i) => `${ALICE_MIRROR_HOSTS[i]}${pathAndQuery}`);
+  const headers = {
+    'User-Agent': DESKTOP_UA,
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9',
+    Referer: `${ALICE_MIRROR_BASE}/`,
+  };
+  const cookie = cookieHeader();
+  if (cookie) headers.Cookie = cookie;
+
+  const failures: string[] = [];
+  for (let round = 0; round < 2; round++) {
+    for (const url of rotated) {
+      const hostIndex = ALICE_MIRROR_HOSTS.findIndex((h) => url.startsWith(h));
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+      try {
+        const res = await fetch(url, {
+          headers,
+          signal: ctl.signal,
+          cache: 'no-store',
+          redirect: 'follow',
+        });
+        if (!res.ok) {
+          keepCookies(res);
+          failures.push(`${url.replace(/^https?:\/\//, '')} → HTTP ${res.status}`);
+          continue;
+        }
+        keepCookies(res);
+        const html = await res.text();
+        if (!html || html.length < 200) {
+          failures.push(`${url.replace(/^https?:\/\//, '')} → 空响应体`);
+          continue;
+        }
+        if (hostIndex >= 0) preferredHostIndex = hostIndex;
+        return html;
+      } catch (e: any) {
+        failures.push(`${url.replace(/^https?:\/\//, '')} → ${e?.message || e}`);
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    if (round < 2) await new Promise((r) => setTimeout(r, 400 * (round + 1)));
   }
-  throw new Error(`[AliceMirror] 请求失败 ${url}: ${lastErr?.message || lastErr}`);
+  throw new Error(`[AliceMirror] 抓取失败 ${pathAndQuery}：${failures.join('；')}`);
 }
 
 async function loadDocument(html: string): Promise<Document> {
@@ -195,7 +254,7 @@ export async function fetchMirrorRankings(
 ): Promise<{ type: string; page: number; totalPages: number; entries: MirrorRankEntry[] }> {
   const safeType = ALICE_RANK_TYPES.some((t) => t.key === type) ? type : 'total';
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
-  const html = await fetchHtml(`${ALICE_MIRROR_BASE}/rank/?type=${safeType}&page=${safePage}`);
+  const html = await fetchHtml(`/rank/?type=${safeType}&page=${safePage}`);
   const doc = await loadDocument(html);
   const { entries, totalPages } = parseRankDoc(doc, safePage);
   if (entries.length === 0) {
@@ -247,11 +306,11 @@ export async function fetchMirrorBook(
   const id = String(bookId || '').replace(/\D/g, '');
   if (!id) throw new Error('[AliceMirror] 缺少书号');
 
-  const detailHtml = await fetchHtml(`${ALICE_MIRROR_BASE}/book/${id}.html`);
+  const detailHtml = await fetchHtml(`/book/${id}.html`);
   const detailDoc = await loadDocument(detailHtml);
   const book = parseBookInfo(detailDoc, id);
 
-  const firstHtml = await fetchHtml(`${ALICE_MIRROR_BASE}/index/${id}/?page=1`);
+  const firstHtml = await fetchHtml(`/index/${id}/?page=1`);
   const firstDoc = await loadDocument(firstHtml);
   const totalPages = Math.min(MAX_INDEX_PAGES, Math.max(1, getTotalPages(firstDoc)));
   let chapters: MirrorChapterLink[] = parseChapterLinks(firstDoc, id);
@@ -263,7 +322,8 @@ export async function fetchMirrorBook(
     const worker = async () => {
       while (cursor < pages.length) {
         const idx = cursor++;
-        const html = await fetchHtml(`${ALICE_MIRROR_BASE}/index/${id}/?page=${pages[idx]}`);
+        await new Promise((r) => setTimeout(r, 120)); // 错开抓取，避免被镜像站风控按 IP 限流
+        const html = await fetchHtml(`/index/${id}/?page=${pages[idx]}`);
         const doc = await loadDocument(html);
         buckets[idx] = parseChapterLinks(doc, id);
       }
@@ -300,11 +360,11 @@ export async function fetchMirrorChapter(
   const visited = new Set<number>([1]);
 
   for (let guard = 0; guard < MAX_CHAPTER_SUBPAGES; guard++) {
-    const url =
+    const path =
       sub === 1
-        ? `${ALICE_MIRROR_BASE}/book/${id}/${cid}.html`
-        : `${ALICE_MIRROR_BASE}/book/${id}/${cid}_${sub}.html`;
-    const html = await fetchHtml(url);
+        ? `/book/${id}/${cid}.html`
+        : `/book/${id}/${cid}_${sub}.html`;
+    const html = await fetchHtml(path);
     const doc = await loadDocument(html);
 
     if (sub === 1) title = text(doc.querySelector('h1')?.textContent);

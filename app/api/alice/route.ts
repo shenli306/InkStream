@@ -208,8 +208,13 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({ error: 'unknown action' }, { status: 400 });
   } catch (e: any) {
+    const raw = e?.message || 'alice upstream failed';
+    // 镜像站对数据中心出口常返回 503/403 限流：已做主机回退+重试，这里给出可操作的提示
+    const message = /HTTP 503|HTTP 403|503|403/.test(raw)
+      ? `镜像站当前限流（已自动切换主机重试）：${raw}`
+      : raw;
     return NextResponse.json(
-      { error: e?.message || 'alice upstream failed' },
+      { error: message },
       { status: 502, headers: { 'Cache-Control': 'no-store' } }
     );
   }
