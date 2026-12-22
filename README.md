@@ -133,6 +133,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 - **统一出口**：浏览器端一律经 `/api/proxy` 取页，避开 CORS；带 UA / Referer、15s 超时、Cloudflare 拦截页过滤。
 - **限流**：`services/sources/shared/ratelimit.ts` —— 按 host 串行 + 全局并发闸门，不同书源不同并发参数。
 - **可取消**：`AbortSignal` 从 UI 传到 `fetchText` 与限流队列（`registerAbortSignal` / `DownloadCancelledError`）。
+- **抗抖动**：`/api/alice` 的章节请求对 408 / 429 / 5xx / 超时做指数退避重试（最多 3 次，尊重 `Retry-After`），票据失效时合并并发刷新（single-flight）；浏览器端同源 `/api/*` 请求带 30s 超时并透出服务端错误原因；整本下载第一轮结束后对失败章节再做一轮单并发「补下载」。
 - **文本清洗**：`services/sources/shared/textClean.ts` 清掉站点导航残渣（`←` `→`、上一页 / 加入书签一类），只保留正文。
 
 ## 🌌 视觉

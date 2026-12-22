@@ -230,7 +230,7 @@ const retry = async <T>(fn: () => Promise<T>, retries = 3, delayMs = 1000, conte
     console.warn(`Retry attempt remaining: ${retries} for ${context}. Error: ${error instanceof Error ? error.message : String(error)}`);
     // 退避也能被取消打断，否则点了取消还要干等 2s 才收尾喵~
     await sleepWithAbort(delayMs, signal);
-    return retry(fn, retries - 1, delayMs * 2, context);
+    return retry(fn, retries - 1, delayMs * 2, context, signal);
   }
 };
 
@@ -269,7 +269,28 @@ export const downloadAndParseNovel = async (
     const limit = pLimit(concurrency); 
     let completed = 0;
     let failedCount = 0;
-    
+
+    // 按章节链接挑 provider（下载与「补下载」共用）喵~
+    const resolveProvider = (chapter: Chapter) => {
+      let provider = PROVIDERS.find(p => {
+        // Check by URL matching
+        try {
+          const urlMatch = (p.baseUrl && chapter.url?.includes(new URL(p.baseUrl).hostname)) || 
+                           (p.name === '完本阁' && chapter.url?.includes('jizai22.com')) ||
+                           (p.key === 'alicesw' && chapter.url?.includes('alicesw.cc'));
+          return urlMatch;
+        } catch {
+          return false;
+        }
+      });
+      
+      // Fallback: use the provider matching the sourceName
+      if (!provider) {
+        provider = PROVIDERS.find(p => name.includes(p.key) || name.includes(p.name));
+      }
+      return provider;
+    };
+
     const fetchChapter = async (chapter: Chapter) => {
       if (!chapter.url) return;
       // 取消后：立刻返回，把 pLimit 队列快速排空（不再发新请求）喵~
@@ -285,22 +306,7 @@ export const downloadAndParseNovel = async (
       try {
         await retry(async () => {
           // Find the provider that can handle this chapter's URL
-          let provider = PROVIDERS.find(p => {
-            // Check by URL matching
-            try {
-              const urlMatch = (p.baseUrl && chapter.url?.includes(new URL(p.baseUrl).hostname)) || 
-                               (p.name === '完本阁' && chapter.url?.includes('jizai22.com')) ||
-                               (p.key === 'alicesw' && chapter.url?.includes('alicesw.cc'));
-              return urlMatch;
-            } catch {
-              return false;
-            }
-          });
-          
-          // Fallback: use the provider matching the sourceName
-          if (!provider) {
-            provider = PROVIDERS.find(p => name.includes(p.key) || name.includes(p.name));
-          }
+          const provider = resolveProvider(chapter);
 
           if (provider && provider.getChapterContent) {
             chapter.content = await provider.getChapterContent(chapter);
@@ -331,6 +337,42 @@ export const downloadAndParseNovel = async (
 
     const input = novel.chapters.map(c => limit(() => fetchChapter(c)));
     await Promise.all(input);
+
+    // 第二轮「补下载」：第一轮里偶发失败（上游抖一下 / 函数超时 / 临时限流）的章节，
+    // 按顺序再补一次：单并发 + 800ms 间隔，避免 4 个并发失败后又同时撞回上游喵~
+    if (failedCount > 0 && !signal?.aborted) {
+      const failedChapters = novel.chapters.filter(c => c.content === "获取失败");
+      let recovered = 0;
+      let idx = 0;
+      for (const chapter of failedChapters) {
+        if (signal?.aborted) break;
+        idx++;
+        onProgress(
+          `补下载失败章节 (${idx}/${failedChapters.length})...`,
+          Math.floor(((completed - failedCount) / novel.chapters.length) * 100)
+        );
+        await sleepWithAbort(800, signal);
+        if (signal?.aborted) break;
+        try {
+          const provider = resolveProvider(chapter);
+          if (!chapter.url || !provider?.getChapterContent) continue;
+          const text = await retry(async () => {
+            const content = await provider.getChapterContent!(chapter);
+            if (!content || content === "获取失败") {
+              throw new Error("Content extraction returned empty or failed");
+            }
+            return content;
+          }, 1, 1200, `补下载 ${chapter.title}`, signal);
+          chapter.content = text;
+          recovered++;
+          failedCount--;
+        } catch (e) {
+          if (signal?.aborted) break;
+          console.warn(`Failed to refetch chapter ${chapter.title}`, e);
+        }
+      }
+      console.log(`[Download] 补下载完成：补回 ${recovered} 章，仍失败 ${failedCount} 章喵~`);
+    }
 
     // 队列排空后再判一次：取消时不进入打包阶段喵~
     throwIfCancelled(signal);

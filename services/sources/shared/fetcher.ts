@@ -46,11 +46,40 @@ export const fetchText = async (url: string, options?: RequestInit, encoding = '
 
   if (url.startsWith('/')) {
     console.log(`[Fetch] Local request: ${url}喵~`);
-    const response = await fetch(url, options);
-    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
-    const buffer = await response.arrayBuffer();
-    const decoder = new TextDecoder(encoding === 'gbk' ? 'gb18030' : encoding);
-    return decoder.decode(buffer);
+    // 同源 /api/* 请求也要能被「取消下载」掐断、有超时上限，并把服务端返回的错误原因带出来喵~
+    // 之前这里是裸 fetch：没有 signal、没有超时，route 502 时只看得到 HTTP 502 看不到原因，
+    // 上游某次卡住时浏览器连接会被一直占着，下载进度就停在那里喵~
+    const external = activeAbortSignal;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    const onExternalAbort = () => controller.abort();
+    if (external) {
+      if (external.aborted) controller.abort();
+      else external.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      const buffer = await response.arrayBuffer();
+      if (!response.ok) {
+        let detail = '';
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(buffer));
+          detail = typeof parsed?.error === 'string' ? parsed.error : '';
+        } catch {
+          detail = '';
+        }
+        throw new Error(`HTTP ${response.status} for ${url}${detail ? ` (${detail})` : ''}`);
+      }
+      const decoder = new TextDecoder(encoding === 'gbk' ? 'gb18030' : encoding);
+      return decoder.decode(buffer);
+    } catch (e: any) {
+      if (isAbortRequested()) throw abortError();
+      if (e?.name === 'AbortError') throw new Error(`timeout for ${url}`);
+      throw e;
+    } finally {
+      clearTimeout(timeoutId);
+      external?.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   const targetUrl = url.startsWith('http') ? url : `${WANBENGE_URL}${url.startsWith('/') ? '' : '/'}${url}`;
@@ -221,4 +250,3 @@ export const isPlaceholderCoverUrl = (url: string) => {
     lower.includes('noimage') || lower.includes('default') || lower.includes('placeholder') ||
     decoded.includes('暂无封面');
 };
-
