@@ -384,10 +384,15 @@ export default function App() {
   const leaveDetail = useCallback(() => {
     setSelectedNovel(null);
     if (detailOrigin === 'source') {
-      // 从榜单进来的：回到书源面板（榜单页）
+      // 从榜单进来的：回到书源面板（榜单页）。
+      // 榜单组件会从视图记忆里恢复上次的榜单类型 + 页码 + 缓存数据，
+      // 这里只负责把页面滚回点进详情前的位置，不回到顶部也不重新拉取喵~
+      const targetScroll = scrollPosition;
       setState(AppState.IDLE);
       setShowSourceSelector(true);
-      setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 50);
+      setTimeout(() => {
+        window.scrollTo({ top: targetScroll, behavior: 'auto' });
+      }, 80);
       return;
     }
     setState(AppState.PREVIEW);

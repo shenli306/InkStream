@@ -20,6 +20,16 @@ interface SourceRankingsProps {
 /** 模块级缓存：返回书源列表再进来不用重新请求 */
 const pageCache = new Map<string, RankingPageData>();
 
+/**
+ * 模块级视图记忆：从榜单点进详情页再返回时，回到原来的榜单类型和页码，
+ * 不要重置成第一个榜单 + 第一页（组件会随书源面板卸载重挂，state 会丢）喵~
+ */
+interface RankingViewMemory {
+  type: string;
+  page: number;
+}
+const viewMemory = new Map<string, RankingViewMemory>();
+
 const prettyStatus = (label: string): string => {
   const s = (label || '').trim();
   if (/連載|连载/.test(s)) return '连载中';
@@ -36,10 +46,23 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   const provider = useMemo(() => PROVIDERS.find((p) => p.name === sourceName), [sourceName]);
   const ranking = provider?.rankings;
   const types = useMemo(() => ranking?.types ?? [], [ranking]);
+  const cachePrefix = provider?.key || sourceName;
 
-  const [type, setType] = useState<string>(() => types[0]?.key ?? '');
-  const [page, setPage] = useState(1);
-  const [data, setData] = useState<RankingPageData | null>(null);
+  // 上次离开时停留的榜单类型 / 页码（没有或类型已失效就回到默认第一个榜单第一页）喵~
+  const initialView = useMemo(() => {
+    const mem = viewMemory.get(cachePrefix);
+    const savedType = mem && types.some((t) => t.key === mem.type) ? mem.type : types[0]?.key ?? '';
+    const savedPage = mem && savedType === mem.type ? Math.max(1, Math.floor(Number(mem.page) || 1)) : 1;
+    return { type: savedType, page: savedPage };
+  }, [cachePrefix, types]);
+
+  const [type, setType] = useState<string>(() => initialView.type);
+  const [page, setPage] = useState<number>(() => initialView.page);
+  // 缓存里有就直接用缓存当首屏数据：返回榜单时不再闪骨架、也不再发请求喵~
+  const [data, setData] = useState<RankingPageData | null>(() => {
+    if (!ranking || !initialView.type) return null;
+    return pageCache.get(`${cachePrefix}:${initialView.type}:${initialView.page}`) ?? null;
+  });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
@@ -47,10 +70,16 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   const segRef = useRef<HTMLDivElement | null>(null);
   const [thumb, setThumb] = useState({ left: 0, width: 0 });
 
+  // 记住当前停留在哪个榜单第几页，组件卸载重挂后接着看喵~
+  useEffect(() => {
+    if (!type) return;
+    viewMemory.set(cachePrefix, { type, page });
+  }, [cachePrefix, type, page]);
+
   // 拉取当前榜单页（带模块级缓存）喵~
   useEffect(() => {
     if (!ranking || !type) return;
-    const cacheKey = `${provider?.key || sourceName}:${type}:${page}`;
+    const cacheKey = `${cachePrefix}:${type}:${page}`;
     const cached = pageCache.get(cacheKey);
     if (cached) {
       setData(cached);
@@ -134,10 +163,10 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
 
   const refresh = useCallback(() => {
     if (!ranking || !type) return;
-    pageCache.delete(`${provider?.key || sourceName}:${type}:${page}`);
+    pageCache.delete(`${cachePrefix}:${type}:${page}`);
     setData(null);
     setReloadTick((t) => t + 1);
-  }, [ranking, type, page, provider, sourceName]);
+  }, [ranking, type, page, cachePrefix]);
 
   if (!ranking) {
     return (

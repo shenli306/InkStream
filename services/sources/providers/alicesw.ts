@@ -77,6 +77,18 @@ const statusFromLabel = (label: string): Novel['status'] => {
   return 'Unknown';
 };
 
+/** 正整数字段（章节数/字数）：缺失或 <=0 时返回 undefined 喵~ */
+const positiveInt = (v: unknown): number | undefined => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+};
+
+/** 非负整数字段（阅读/收藏）：0 也保留喵~ */
+const nonNegativeInt = (v: unknown): number | undefined => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : undefined;
+};
+
 /** 爱丽丝书屋排行榜单（主站运营位 JSON API 2026-12 改版；标签统一简体） */
 const RANK_TYPES: RankingType[] = [
   { key: 'rising', label: '飙升榜' },
@@ -177,6 +189,13 @@ export const aliceswProvider: SourceProvider = {
           detailUrl,
           chapters: [],
           sourceName: '爱丽丝书屋',
+          // 搜索接口自带的统计信息：章节数 / 字数 / 最后更新 / 人气 / 收藏，卡片上直接展示喵~
+          chapterCount: positiveInt(item?.chapter_count),
+          wordCount: positiveInt(item?.word_count),
+          lastChapterAt: String(item?.last_chapter_at ?? '').trim() || undefined,
+          updatedAt: String(item?.updated_at ?? '').trim() || undefined,
+          viewCount: nonNegativeInt(item?.view_count),
+          favoriteCount: nonNegativeInt(item?.favorite_count),
         });
       }
       if (!pr.more) break;

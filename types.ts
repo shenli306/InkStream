@@ -18,6 +18,13 @@ export interface Novel {
   chapters: Chapter[];
   sourceName?: string;
   sources?: NovelSource[];
+  /** 源站搜索/榜单直接给出的附加信息（不必等抓完目录才显示） */
+  chapterCount?: number;
+  wordCount?: number;
+  lastChapterAt?: string;
+  updatedAt?: string;
+  viewCount?: number;
+  favoriteCount?: number;
 }
 
 export interface NovelSource {
