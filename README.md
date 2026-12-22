@@ -136,11 +136,12 @@ sources/huanmengacg.json      Legado 书源规则样例
 
 ## 🛡️ 抓取层
 
-- **统一出口**：浏览器端一律经 `/api/proxy` 取页，避开 CORS；带 UA / Referer、15s 超时、Cloudflare 拦截页过滤。
-- **限流**：`services/sources/shared/ratelimit.ts` —— 按 host 串行 + 全局并发闸门，不同书源不同并发参数。
+- **统一出口**：浏览器端一律经 `/api/proxy` 取页，避开 CORS；带 UA / Referer、15s 超时、Cloudflare 拦截页过滤；上游连接复用（Keep-Alive Agent）+ DNS 5 分钟缓存 + GET 响应内存缓存（`X-Proxy-Cache: HIT/MISS`，48MB 上限 LRU）。
+- **限流**：`services/sources/shared/ratelimit.ts` —— 按 host 并发窗口（`HOST_CONCURRENCY`：qbwx 4 / shukuge 2 / alicesw 4，其余 1）+ 最小请求间隔，排队可被 `AbortSignal` 取消。
 - **可取消**：`AbortSignal` 从 UI 传到 `fetchText` 与限流队列（`registerAbortSignal` / `DownloadCancelledError`）。
-- **抗抖动**：`/api/alice` 的章节请求对 408 / 429 / 5xx / 超时做指数退避重试（最多 3 次，尊重 `Retry-After`），票据失效时合并并发刷新（single-flight）；浏览器端同源 `/api/*` 请求带 30s 超时并透出服务端错误原因；整本下载第一轮结束后对失败章节再做一轮单并发「补下载」。
-- **文本清洗**：`services/sources/shared/textClean.ts` 清掉站点导航残渣（`←` `→`、上一页 / 加入书签一类），只保留正文。
+- **抗抖动与提速**：`/api/alice` 的章节请求对 408 / 429 / 5xx / 超时做指数退避重试（最多 3 次，尊重 `Retry-After`），票据失效时合并并发刷新（single-flight）；章节列表与正文走进程内 TTL 缓存，整本下载走 `action=chapter_batch`（一次最多 32 章并发取回）；服务端 `/api/bqg`、`/api/gbk-search`、`/api/browser-search` 带进程内缓存与 `Cache-Control`；客户端搜索 5 分钟缓存 + single-flight + 后台补全并发 4；整本下载第一轮结束后对失败章节再做一轮并发 4 的「补下载」。
+- **书源侧并发**：qbwx 目录探测改为 8 路窗口并发并复用已取目录页；顶点分页间隔 250ms。
+- **文本清洗**：`services/sources/shared/textClean.ts` 清掉站点导航残渣（`←` `→`、上一页 / 加入书签一类），只保留正文；爱丽丝书屋正文若夹带 `<p><img …></p>` 类 HTML 会先剥标签再入库；EPUB 正文以 DEFLATE 无损压缩打包。
 
 ## 🌌 视觉
 

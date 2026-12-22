@@ -78,6 +78,34 @@ const fetchJson = async (path: string): Promise<any> => {
   }
 };
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** 已下载章节正文的会话内缓存（同章重试 / 整本重下时直接复用）喵~ */
+const chapterTextCache = new Map<string, string>();
+const CHAPTER_TEXT_CACHE_MAX = 800;
+const cacheChapterText = (chapterNo: string, text: string) => {
+  chapterTextCache.delete(chapterNo);
+  chapterTextCache.set(chapterNo, text);
+  if (chapterTextCache.size > CHAPTER_TEXT_CACHE_MAX) {
+    const oldest = chapterTextCache.keys().next().value;
+    if (oldest !== undefined) chapterTextCache.delete(oldest);
+  }
+};
+
+/** 主站正文（HTML）→ 纯文本：剥标签 + 丢图片段落 + 通用残渣清洗喵~ */
+const cleanAliceHtml = (raw: string): string => {
+  const plain = stripHtmlToLines(raw);
+  return cleanChapterLines(plain)
+    .map(l => l.trim())
+    .filter(l => l.length > 0 && !/^(爱丽丝书屋|alicesw\.com|www\.alicesw\.com)$/i.test(l))
+    .join('\n\n');
+};
+
+const chapterNoOf = (url: string): string => {
+  const m = (url || '').match(/\/read\/(\d+)/) || (url || '').match(/\/(\d+)(?:\.html)?$/);
+  return m?.[1] || '';
+};
+
 const statusFromLabel = (label: string): Novel['status'] => {
   const s = (label || '').trim();
   if (/完結|完结|completed|finished/i.test(s)) return 'Completed';
@@ -194,23 +222,45 @@ export const aliceswProvider: SourceProvider = {
   search: async (keyword: string): Promise<Novel[]> => {
     console.log(`[AliceSw] Searching for: ${keyword}喵~`);
 
-    // 搜索接口单页 10 条，并发抓 1~3 页（与旧版一致）喵~
-    const pageResults = await Promise.all([1, 2, 3].map(async (page) => {
-      try {
-        const json = await fetchJson(`?action=search&q=${encodeURIComponent(keyword)}&page=${page}`);
-        const data = json?.data || {};
-        const items: any[] = Array.isArray(data.items) ? data.items : [];
-        const totalPages = Number(data.total_pages ?? data.max_page ?? 1);
-        return { page, items, more: items.length >= 10 && page < totalPages };
-      } catch (e) {
-        console.warn(`[AliceSw] page ${page} failed: ${e}`);
-        return { page, items: [] as any[], more: false };
+    // 提速：站点搜索接口支持 page_size（实测 10/20/30/50 都生效），
+    // 原来并发抓 3 页 × 10 条 = 3 次上游往返；现在 page_size=30 一次拿回同样的 30 条喵~
+    // （若上游哪天不认 page_size，再回退到旧的多页抓法）
+    const SEARCH_PAGE_SIZE = 30;
+    const pageResults: { page: number; items: any[]; more: boolean }[] = [];
+    try {
+      const json = await fetchJson(
+        `?action=search&q=${encodeURIComponent(keyword)}&page=1&page_size=${SEARCH_PAGE_SIZE}`
+      );
+      const data = json?.data || {};
+      const items: any[] = Array.isArray(data.items) ? data.items : [];
+      const totalPages = Number(data.total_pages ?? data.max_page ?? 1);
+      const effectivePageSize = Number(data.page_size) || items.length;
+      pageResults.push({
+        page: 1,
+        items,
+        more: items.length >= 10 && pageResults.length + 1 < totalPages && effectivePageSize < 20,
+      });
+      // 上游忽略了 page_size（单页仍只有 10 条）→ 继续抓 2、3 页补齐 30 条喵~
+      let more = items.length >= 10 && pageResults.length < totalPages && effectivePageSize < 20;
+      for (let page = 2; more && page <= 3; page++) {
+        try {
+          const pj = await fetchJson(`?action=search&q=${encodeURIComponent(keyword)}&page=${page}&page_size=10`);
+          const pdata = pj?.data || {};
+          const pitems: any[] = Array.isArray(pdata.items) ? pdata.items : [];
+          pageResults.push({ page, items: pitems, more: pitems.length >= 10 && page < Number(pdata.total_pages ?? 1) });
+          more = pitems.length >= 10 && page < Number(pdata.total_pages ?? 1);
+        } catch (e) {
+          console.warn(`[AliceSw] page ${page} failed: ${e}`);
+          more = false;
+        }
       }
-    }));
+    } catch (e) {
+      console.warn(`[AliceSw] search failed: ${e}`);
+    }
 
     const results: Novel[] = [];
     const seen = new Set<string>();
-    for (const pr of pageResults.sort((a, b) => a.page - b.page)) {
+    for (const pr of pageResults) {
       for (const item of pr.items) {
         const internalId = String(item?.id ?? '').trim();
         const bookNo = String(item?.book_no ?? '').trim();
@@ -244,7 +294,6 @@ export const aliceswProvider: SourceProvider = {
           favoriteCount: nonNegativeInt(item?.favorite_count),
         });
       }
-      if (!pr.more) break;
     }
 
     console.log(`[AliceSw] Total search results: ${results.length}喵~`);
@@ -328,9 +377,11 @@ export const aliceswProvider: SourceProvider = {
       return content;
     }
 
-    const m = (chapter.url || '').match(/\/read\/(\d+)/) || (chapter.url || '').match(/\/(\d+)(?:\.html)?$/);
-    const chapterNo = m?.[1];
+    const chapterNo = chapterNoOf(chapter.url || '');
     if (!chapterNo) throw new Error('[AliceSw] 章节链接里没有章节号');
+
+    const cachedText = chapterTextCache.get(chapterNo);
+    if (cachedText) return cachedText;
 
     const json = await fetchJson(`?action=chapter&no=${chapterNo}`);
     const raw = typeof json?.content === 'string' ? json.content : '';
@@ -338,11 +389,62 @@ export const aliceswProvider: SourceProvider = {
 
     // 主站接口返回的是 HTML（<p>…</p><p><img src="/api/v1/media/…"></p>），
     // 先剥标签 + 丢图片段落，再走通用残渣清洗喵~
-    const plain = stripHtmlToLines(raw);
-    const lines = cleanChapterLines(plain)
-      .map(l => l.trim())
-      .filter(l => l.length > 0 && !/^(爱丽丝书屋|alicesw\.com|www\.alicesw\.com)$/i.test(l));
-    return lines.join('\n\n');
+    const content = cleanAliceHtml(raw);
+    if (!content) throw new Error('[AliceSw] 章节正文清洗后为空');
+    cacheChapterText(chapterNo, content);
+    return content;
+  },
+  /**
+   * 整本批量抓取（下载提速）喵~
+   * 一次 /api/alice?action=chapter_batch&nos=a,b,c…（≤16 章/批）：
+   * 服务端并发 8 路拉取 + 共用票据 + 命中文正缓存，浏览器调用次数直接降 16 倍喵~
+   */
+  getChapterContentsBatch: async (chapters: Chapter[]): Promise<Map<string, string>> => {
+    const out = new Map<string, string>();
+    const pending: { no: string; url: string }[] = [];
+    for (const c of chapters) {
+      const url = c.url || '';
+      if (!url || url.includes('alicesw.cc')) continue; // 镜像章节不在批量范围内
+      const no = chapterNoOf(url);
+      if (!no) continue;
+      const hit = chapterTextCache.get(no);
+      if (hit) {
+        out.set(url, hit);
+        continue;
+      }
+      pending.push({ no, url });
+    }
+
+    const CHUNK = 16;
+    for (let i = 0; i < pending.length; i += CHUNK) {
+      const chunk = pending.slice(i, i + CHUNK);
+      let lastErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const json = await fetchJson(`?action=chapter_batch&nos=${chunk.map((x) => x.no).join(',')}`);
+          const list: any[] = Array.isArray(json?.chapters) ? json.chapters : [];
+          for (const item of list) {
+            const no = String(item?.no ?? '');
+            const raw = typeof item?.content === 'string' ? item.content : '';
+            if (!no || !raw) continue;
+            const cleaned = cleanAliceHtml(raw);
+            if (!cleaned) continue;
+            cacheChapterText(no, cleaned);
+            const target = chunk.find((x) => x.no === no);
+            if (target) out.set(target.url, cleaned);
+          }
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          if (attempt === 0) await sleep(250);
+        }
+      }
+      if (lastErr) {
+        console.warn(`[AliceSw] batch chunk failed (${chunk.length} chapters):`, lastErr);
+      }
+    }
+    return out;
   },
   rankings,
 };

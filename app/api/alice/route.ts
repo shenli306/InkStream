@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services/sources/shared/aliceCrypto';
 import { fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
 import { fetchMainRankFilters, fetchMainRankings } from '../../../services/sources/server/aliceRankings';
+import { createTtlCache, cached } from '../../../services/sources/server/memoryCache';
 
 /**
  * 爱丽丝书屋服务端桥接喵~
@@ -52,6 +53,25 @@ const retryAfterMs = (res: Response): number => {
 /** 票据模块级缓存（同一实例内复用，过期前 30s 刷新）；并发刷新合并成一次上游请求喵~ */
 let cachedTicket: { token: string; expiresAt: number } | null = null;
 let ticketInflight: Promise<string> | null = null;
+
+/**
+ * 热数据缓存（提速）喵~
+ *   搜索 5 分钟、目录 10 分钟、章节正文 60 分钟——
+ *   重复搜索、反复点同一本书、整本重下 / 失败重试时，直接命中内存，省掉上游往返喵~
+ */
+const SEARCH_TTL_MS = 5 * 60_000;
+const CHAPTERS_TTL_MS = 10 * 60_000;
+const CHAPTER_CONTENT_TTL_MS = 60 * 60_000;
+const searchMemoryCache = createTtlCache<any>(300);
+const chaptersMemoryCache = createTtlCache<any>(300);
+const chapterContentCache = createTtlCache<{ no: number; chapter_no: number; title: string; content: string }>(4000);
+const searchInflight = new Map<string, Promise<any>>();
+const chaptersInflight = new Map<string, Promise<any>>();
+const chapterContentInflight = new Map<string, Promise<{ no: number; chapter_no: number; title: string; content: string }>>();
+
+const SEARCH_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=600' };
+const CHAPTERS_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1800' };
+const CHAPTER_CACHE_HEADERS = { 'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=86400' };
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = TIMEOUT_MS): Promise<Response> {
   const controller = new AbortController();
@@ -173,6 +193,96 @@ async function fetchChapterJson(
   return { status: res.status, json, retryAfterMs: waitMs };
 }
 
+/** 拉取并解出一章正文（带票据刷新 + 退避重试），结果交给 loadChapterContent 缓存喵~ */
+async function fetchChapterContent(
+  chapterNo: number
+): Promise<{ no: number; chapter_no: number; title: string; content: string }> {
+  // 上游偶发 429/5xx/超时/断连 → 退避重试；票据失效（403 READER_TICKET_REQUIRED）→ 立刻换票再试。
+  // 下载整本书时每章失败都会计入「[失败N]」，所以瞬时故障尽量在服务端吃掉喵~
+  let token = await getTicket(chapterNo);
+  let data: any = null;
+  let lastFailure = 'unknown';
+  let ticketRefreshes = 0;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    let status = 0;
+    let json: any = null;
+    let retryAfter = 0;
+    let netErr: any = null;
+    try {
+      ({ status, json, retryAfterMs: retryAfter } = await fetchChapterJson(chapterNo, token));
+    } catch (e: any) {
+      netErr = e;
+    }
+
+    if (netErr) {
+      const reason = netErr?.name === 'AbortError' ? 'timeout' : (netErr?.message || 'network');
+      lastFailure = `network error: ${reason}`;
+      if (attempt < MAX_ATTEMPTS) {
+        await sleep(backoffMs(attempt));
+        continue;
+      }
+      break;
+    }
+
+    const code = json && typeof json === 'object' ? json.code : undefined;
+    const codeOk =
+      code === undefined || code === null || Number(code) === 200 || Number(code) === 0;
+    if (status < 400 && codeOk) {
+      data = json?.data || {};
+      break;
+    }
+
+    // 票据过期 / 被拒：换一张票再试（每次请求最多换 2 次，避免死循环）喵~
+    // 只有「确实是票据问题」才换票：403 但文案是章节被锁 / 不存在时换票也没用，重试纯属浪费喵~
+    const codeText = `${String(code ?? '')} ${String(json?.error ?? '')}`;
+    const explicitNonTicket =
+      code !== undefined && code !== null && !/ticket|reader|token|访问阅读|正常访问/i.test(codeText);
+    const ticketRejected =
+      !explicitNonTicket && (status === 401 || status === 403 || (code !== undefined && !codeOk));
+    if (ticketRejected && ticketRefreshes < 2) {
+      ticketRefreshes++;
+      lastFailure = `HTTP ${status} ${json?.error || code || ''}`.trim();
+      token = await getTicket(chapterNo, token);
+      attempt--; // 换票不算一次重试
+      continue;
+    }
+
+    lastFailure = `HTTP ${status} ${json?.error || code || ''}`.trim();
+    // 限流 / 上游 5xx / 408：退避后重试；其他 4xx（章节被锁、404 等）重试也没用，直接结束喵~
+    if (isTransientStatus(status) && attempt < MAX_ATTEMPTS) {
+      await sleep(Math.max(retryAfter || 0, backoffMs(attempt)));
+      continue;
+    }
+    break;
+  }
+
+  if (!data) {
+    throw new Error(`alice chapter failed (${lastFailure})`);
+  }
+
+  let content = typeof data.content === 'string' ? data.content : '';
+  if (!content && data.content_encoded && data.content_nonce) {
+    content = decodeAliceContent(String(data.content_encoded), String(data.content_nonce), token);
+  }
+  if (!content) {
+    throw new Error('alice chapter locked or empty');
+  }
+  return {
+    no: chapterNo,
+    chapter_no: data.chapter_no ?? data.id ?? chapterNo,
+    title: data.title ?? data.display_title ?? '',
+    content,
+  };
+}
+
+/** 读正文章节缓存 → 没有就单飞拉取（并发同章只打一次上游）喵~ */
+async function loadChapterContent(chapterNo: number) {
+  return cached(chapterContentCache, chapterContentInflight, String(chapterNo), CHAPTER_CONTENT_TTL_MS, () =>
+    fetchChapterContent(chapterNo)
+  );
+}
+
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   const action = sp.get('action') || '';
@@ -181,21 +291,27 @@ export async function GET(req: NextRequest) {
     if (action === 'search') {
       const q = (sp.get('q') || '').trim();
       const page = Math.max(1, Number(sp.get('page') || 1) || 1);
+      // 站点搜索接口支持 page_size（实测 10/20/30/50 都生效）；前端用 page_size=30 一次拿回原来 3 页的量喵~
+      const pageSize = Math.min(50, Math.max(1, Math.floor(Number(sp.get('page_size') || 10) || 10)));
       if (!q) return NextResponse.json({ error: 'missing q' }, { status: 400 });
 
-      const res = await fetchWithTimeout(
-        `${ALICE_BASE}/api/v1/search/books?q=${encodeURIComponent(q)}&page=${page}&page_size=10`,
-        {
-          headers: {
-            'Accept': 'application/json',
-            'User-Agent': DESKTOP_UA,
-            'Referer': `${ALICE_BASE}/search?q=${encodeURIComponent(q)}`,
-          },
-        }
-      );
-      const text = await res.text();
-      if (!res.ok) throw new Error(`alice search HTTP ${res.status}`);
-      return NextResponse.json(JSON.parse(text), { headers: { 'Cache-Control': 'no-store' } });
+      const cacheKey = `${q.toLowerCase()}|${page}|${pageSize}`;
+      const json = await cached(searchMemoryCache, searchInflight, cacheKey, SEARCH_TTL_MS, async () => {
+        const res = await fetchWithTimeout(
+          `${ALICE_BASE}/api/v1/search/books?q=${encodeURIComponent(q)}&page=${page}&page_size=${pageSize}`,
+          {
+            headers: {
+              'Accept': 'application/json',
+              'User-Agent': DESKTOP_UA,
+              'Referer': `${ALICE_BASE}/search?q=${encodeURIComponent(q)}`,
+            },
+          }
+        );
+        const text = await res.text();
+        if (!res.ok) throw new Error(`alice search HTTP ${res.status}`);
+        return JSON.parse(text);
+      });
+      return NextResponse.json(json, { headers: SEARCH_CACHE_HEADERS });
     }
 
     if (action === 'chapters') {
@@ -203,16 +319,20 @@ export async function GET(req: NextRequest) {
       if (!Number.isFinite(id) || id <= 0) {
         return NextResponse.json({ error: 'missing or invalid id' }, { status: 400 });
       }
-      const res = await fetchWithTimeout(`${ALICE_BASE}/api/v1/books/${Math.trunc(id)}/chapters`, {
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': DESKTOP_UA,
-          'Referer': `${ALICE_BASE}/books/${Math.trunc(id)}`,
-        },
+      const bookId = Math.trunc(id);
+      const json = await cached(chaptersMemoryCache, chaptersInflight, String(bookId), CHAPTERS_TTL_MS, async () => {
+        const res = await fetchWithTimeout(`${ALICE_BASE}/api/v1/books/${bookId}/chapters`, {
+          headers: {
+            'Accept': 'application/json',
+            'User-Agent': DESKTOP_UA,
+            'Referer': `${ALICE_BASE}/books/${bookId}`,
+          },
+        });
+        const text = await res.text();
+        if (!res.ok) throw new Error(`alice chapters HTTP ${res.status}`);
+        return JSON.parse(text);
       });
-      const text = await res.text();
-      if (!res.ok) throw new Error(`alice chapters HTTP ${res.status}`);
-      return NextResponse.json(JSON.parse(text), { headers: { 'Cache-Control': 'no-store' } });
+      return NextResponse.json(json, { headers: CHAPTERS_CACHE_HEADERS });
     }
 
     if (action === 'chapter') {
@@ -221,87 +341,46 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ error: 'missing or invalid no' }, { status: 400 });
       }
       const chapterNo = Math.trunc(no);
-
-      // 上游偶发 429/5xx/超时/断连 → 退避重试；票据失效（403 READER_TICKET_REQUIRED）→ 立刻换票再试。
-      // 下载整本书时每章失败都会计入「[失败N]」，所以瞬时故障尽量在服务端吃掉喵~
-      let token = await getTicket(chapterNo);
-      let data: any = null;
-      let lastFailure = 'unknown';
-      let ticketRefreshes = 0;
-
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        let status = 0;
-        let json: any = null;
-        let retryAfter = 0;
-        let netErr: any = null;
-        try {
-          ({ status, json, retryAfterMs: retryAfter } = await fetchChapterJson(chapterNo, token));
-        } catch (e: any) {
-          netErr = e;
-        }
-
-        if (netErr) {
-          const reason = netErr?.name === 'AbortError' ? 'timeout' : (netErr?.message || 'network');
-          lastFailure = `network error: ${reason}`;
-          if (attempt < MAX_ATTEMPTS) {
-            await sleep(backoffMs(attempt));
-            continue;
-          }
-          break;
-        }
-
-        const code = json && typeof json === 'object' ? json.code : undefined;
-        const codeOk =
-          code === undefined || code === null || Number(code) === 200 || Number(code) === 0;
-        if (status < 400 && codeOk) {
-          data = json?.data || {};
-          break;
-        }
-
-        // 票据过期 / 被拒：换一张票再试（每次请求最多换 2 次，避免死循环）喵~
-        // 只有「确实是票据问题」才换票：403 但文案是章节被锁 / 不存在时换票也没用，重试纯属浪费喵~
-        const codeText = `${String(code ?? '')} ${String(json?.error ?? '')}`;
-        const explicitNonTicket =
-          code !== undefined && code !== null && !/ticket|reader|token|访问阅读|正常访问/i.test(codeText);
-        const ticketRejected =
-          !explicitNonTicket && (status === 401 || status === 403 || (code !== undefined && !codeOk));
-        if (ticketRejected && ticketRefreshes < 2) {
-          ticketRefreshes++;
-          lastFailure = `HTTP ${status} ${json?.error || code || ''}`.trim();
-          token = await getTicket(chapterNo, token);
-          attempt--; // 换票不算一次重试
-          continue;
-        }
-
-        lastFailure = `HTTP ${status} ${json?.error || code || ''}`.trim();
-        // 限流 / 上游 5xx / 408：退避后重试；其他 4xx（章节被锁、404 等）重试也没用，直接结束喵~
-        if (isTransientStatus(status) && attempt < MAX_ATTEMPTS) {
-          await sleep(Math.max(retryAfter || 0, backoffMs(attempt)));
-          continue;
-        }
-        break;
-      }
-
-      if (!data) {
-        throw new Error(`alice chapter failed (${lastFailure})`);
-      }
-
-      let content = typeof data.content === 'string' ? data.content : '';
-      if (!content && data.content_encoded && data.content_nonce) {
-        content = decodeAliceContent(String(data.content_encoded), String(data.content_nonce), token);
-      }
-      if (!content) {
-        throw new Error('alice chapter locked or empty');
-      }
+      const result = await loadChapterContent(chapterNo);
       return NextResponse.json(
         {
           ok: true,
-          chapter_no: data.chapter_no ?? data.id ?? chapterNo,
-          title: data.title ?? data.display_title ?? '',
-          content,
+          chapter_no: result.chapter_no,
+          title: result.title,
+          content: result.content,
         },
-        { headers: { 'Cache-Control': 'no-store' } }
+        { headers: CHAPTER_CACHE_HEADERS }
       );
+    }
+
+    if (action === 'chapter_batch') {
+      // 整本下载提速：浏览器一次请求带一批章节号（≤32），服务端并发拉取后整批返回喵~
+      // 原来的做法是每章一次浏览器→Vercel 函数往返，1500 章就是 1500 次调用开销；
+      // 批量后调用次数降为 1/16，并复用票据 + 命中正文缓存喵~
+      const raw = (sp.get('nos') || '').split(',').map((s) => Number(s.trim()));
+      const nos = Array.from(
+        new Set(raw.filter((n) => Number.isFinite(n) && n > 0).map((n) => Math.trunc(n)))
+      ).slice(0, 32);
+      if (nos.length === 0) {
+        return NextResponse.json({ error: 'missing or invalid nos' }, { status: 400 });
+      }
+      const chapters: { no: number; chapter_no: number; title: string; content: string }[] = [];
+      const failed: { no: number; error: string }[] = [];
+      let next = 0;
+      const worker = async () => {
+        while (next < nos.length) {
+          const no = nos[next++];
+          try {
+            chapters.push(await loadChapterContent(no));
+          } catch (e: any) {
+            failed.push({ no, error: e?.message || String(e) });
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(8, nos.length) }, () => worker()));
+      const order = new Map(nos.map((n, i) => [n, i]));
+      chapters.sort((a, b) => (order.get(a.no) ?? 0) - (order.get(b.no) ?? 0));
+      return NextResponse.json({ ok: true, chapters, failed }, { headers: { 'Cache-Control': 'no-store' } });
     }
 
     if (action === 'rankings') {

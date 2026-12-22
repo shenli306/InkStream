@@ -372,23 +372,45 @@ export const qbwxProvider: SourceProvider = {
     };
 
     // --- 1. 找出最大有效页码 N_max（第一页是 N_max，最后一页是 N=1）---
+    // 提速：探测阶段按窗口并发（8 路），抓到的 HTML 存进 tocHtml 供第二轮直接复用，
+    // 不再对每个页码串行发两次请求喵~
+    const tocHtml = new Map<number, string>();
+    const fetchTocPage = async (n: number): Promise<string | null> => {
+      const cachedPage = tocHtml.get(n);
+      if (cachedPage !== undefined) return cachedPage;
+      try {
+        const pageHtml = await fetchText(tocPageUrl(n));
+        tocHtml.set(n, pageHtml);
+        return pageHtml;
+      } catch {
+        return null;
+      }
+    };
+
     let maxPage = 0;
     const seenFingerprints = new Map<string, number>();
     const MAX_PROBE = 200; // 安全上限，防止站点异常时无限请求喵~
-    for (let n = 1; n <= MAX_PROBE; n++) {
-      let pageHtml: string;
-      try {
-        pageHtml = await fetchText(tocPageUrl(n));
-      } catch {
-        break;
+    const PROBE_WINDOW = 8;
+    let stopProbe = false;
+    for (let base = 1; base <= MAX_PROBE && !stopProbe; base += PROBE_WINDOW) {
+      const windowNums: number[] = [];
+      for (let n = base; n < base + PROBE_WINDOW && n <= MAX_PROBE; n++) windowNums.push(n);
+      const pages = await Promise.all(windowNums.map(n => fetchTocPage(n)));
+      for (let i = 0; i < windowNums.length; i++) {
+        const pageHtml = pages[i];
+        if (pageHtml === null) {
+          stopProbe = true;
+          break;
+        }
+        const fp = fingerprint(pageHtml);
+        if (seenFingerprints.has(fp)) {
+          // 内容重复 → 已经越过边界，上一个页码是最大有效页喵~
+          stopProbe = true;
+          break;
+        }
+        seenFingerprints.set(fp, windowNums[i]);
+        maxPage = windowNums[i];
       }
-      const fp = fingerprint(pageHtml);
-      if (seenFingerprints.has(fp)) {
-        // 内容重复 → 已经越过边界，n-1 是最大有效页喵~
-        break;
-      }
-      seenFingerprints.set(fp, n);
-      maxPage = n;
     }
 
     if (maxPage === 0) {
@@ -399,17 +421,15 @@ export const qbwxProvider: SourceProvider = {
       const order: number[] = [];
       for (let n = maxPage; n >= 1; n--) order.push(n);
 
-      const concurrency = 4;
+      const concurrency = 8;
       const pageChunks: Chapter[][] = [];
       for (let i = 0; i < order.length; i += concurrency) {
         const batch = order.slice(i, i + concurrency);
         const results = await Promise.all(
           batch.map(async n => {
-            try {
-              return parseTocChapters(await fetchText(tocPageUrl(n)), bookId);
-            } catch {
-              return [] as Chapter[];
-            }
+            const pageHtml = await fetchTocPage(n);
+            if (pageHtml === null) return [] as Chapter[];
+            return parseTocChapters(pageHtml, bookId);
           })
         );
         pageChunks.push(...results);

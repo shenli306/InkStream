@@ -439,6 +439,10 @@ function parseShukugeResults(html, keyword) {
   return results.slice(0, 20);
 }
 
+// 搜索缓存：同站点同关键词 5 分钟内直接复用，搜索结果基本不变喵~
+const BROWSER_SEARCH_TTL_MS = 5 * 60 * 1000;
+const browserSearchCache = new Map<string, { payload: any; at: number }>();
+
 export async function OPTIONS() {
   return new Response(null, { status: 204, headers: CORS });
 }
@@ -466,6 +470,11 @@ export async function GET(request: NextRequest) {
     }
 
     const kw = String(keyword);
+    const cacheKey = `${site}|${kw.trim().toLowerCase()}`;
+    const cachedHit = browserSearchCache.get(cacheKey);
+    if (cachedHit && Date.now() - cachedHit.at < BROWSER_SEARCH_TTL_MS) {
+      return res.status(200).json(cachedHit.payload);
+    }
 
     // 根据书源构建搜索 URL
     let searchUrl = '';
@@ -526,11 +535,16 @@ export async function GET(request: NextRequest) {
 
     console.log(`[Browser-Search] ${site} found ${results.length} results`);
 
-    return res.status(200).json({
+    const payload = {
       success: results.length > 0,
       results,
       message: results.length > 0 ? 'OK' : 'No results',
-    });
+    };
+    if (results.length > 0) {
+      if (browserSearchCache.size >= 500) browserSearchCache.clear();
+      browserSearchCache.set(cacheKey, { payload, at: Date.now() });
+    }
+    return res.status(200).json(payload);
   } catch (error) {
     console.error('[Browser-Search] Final error:', error.message);
     return res.status(200).json({

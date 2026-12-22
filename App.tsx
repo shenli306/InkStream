@@ -216,25 +216,30 @@ export default function App() {
         setSearchResults(results);
         setState(AppState.PREVIEW);
 
-        // Background enrich: Fetch descriptions (sequentially to avoid overwhelming server)
+        // Background enrich：受控并发（4 路）补齐简介/封面。原来串行 + 每本 200ms，
+        // 30 本书要 6 秒以上；现在并发后一两秒补齐喵~
         (async () => {
-          for (const novel of results) {
-            if (requestId !== searchRequestIdRef.current) return;
-            // 如果小说简介不完整，或者是笔趣阁源（通常需要二次抓取），则进行后台补充
-            const needsEnrich = !novel.description || !novel.coverUrl || novel.sourceName?.includes('笔趣阁');
-            
-            if (!needsEnrich) continue;
-            
-            try {
-              const details = await getNovelDetails(novel);
+          const pending = results.filter(novel => !novel.description || !novel.coverUrl || novel.sourceName?.includes('笔趣阁'));
+          if (pending.length === 0) return;
+          const ENRICH_CONCURRENCY = 4;
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < pending.length) {
               if (requestId !== searchRequestIdRef.current) return;
-              setSearchResults(prev => prev.map(n => n.id === novel.id ? { ...n, ...details } : n));
-              // Small delay to be nice to the server
-              await new Promise(r => setTimeout(r, 200));
-            } catch (e) {
-              console.warn("Background enrich failed for", novel.title, e);
+              const novel = pending[cursor++];
+              try {
+                const details = await getNovelDetails(novel);
+                if (requestId !== searchRequestIdRef.current) return;
+                setSearchResults(prev => prev.map(n => n.id === novel.id ? { ...n, ...details } : n));
+                await new Promise(r => setTimeout(r, 60));
+              } catch (e) {
+                console.warn("Background enrich failed for", novel.title, e);
+              }
             }
-          }
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(ENRICH_CONCURRENCY, pending.length) }, () => worker())
+          );
         })();
       }
     } catch (err: any) {

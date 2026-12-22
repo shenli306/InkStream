@@ -317,7 +317,7 @@ export const dingdianProvider: SourceProvider = {
           allContent += text + "\n";
           currentUrl = nextUrl || "";
           pageCount++;
-          if (nextUrl) await new Promise(r => setTimeout(r, 1000)); // 顶点抓取分页要慢一点喵~
+          if (nextUrl) await new Promise(r => setTimeout(r, 250)); // 顶点抓取分页留一点间隔即可喵~
         } else {
           break;
         }

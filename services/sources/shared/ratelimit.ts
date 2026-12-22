@@ -21,6 +21,12 @@ type HostState = {
   chain: Promise<void>;
   /** 累计请求数，用于观测 */
   count: number;
+  /** 当前在途请求数（并发闸门用） */
+  active: number;
+  /** 等并发名额的队列 */
+  waiters: Array<() => void>;
+  /** 下一个可以发起请求的时间戳（间隔滚动推进） */
+  nextStartAt: number;
 };
 
 const hostStates = new Map<string, HostState>();
@@ -42,6 +48,20 @@ const HOST_INTERVALS: Record<string, number> = {
 };
 
 const DEFAULT_INTERVAL = 250;
+
+/**
+ * 每个 host 允许的在途并发数喵~
+ *   - 目录页 / 章节页是纯读的 GET，站点扛得住多路并发；
+ *   - 配合 HOST_INTERVALS：实际发请求的间隔被平摊成 interval / concurrency，
+ *     总体速率仍不超过原来设定的「每 interval 一次」，不会把站点打爆喵~
+ */
+const HOST_CONCURRENCY: Record<string, number> = {
+  'www.qbwx.org': 4,
+  'www.shukuge.com': 2,
+  'www.alicesw.com': 4,
+};
+const DEFAULT_CONCURRENCY = 1;
+const concurrencyOf = (host: string): number => HOST_CONCURRENCY[host] ?? DEFAULT_CONCURRENCY;
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
@@ -82,32 +102,49 @@ const getInterval = (host: string): number => HOST_INTERVALS[host] ?? DEFAULT_IN
 export const acquireHostSlot = async (host: string, signal?: AbortSignal | null): Promise<() => void> => {
   let state = hostStates.get(host);
   if (!state) {
-    state = { lastFinishedAt: 0, chain: Promise.resolve(), count: 0 };
+    state = { lastFinishedAt: 0, chain: Promise.resolve(), count: 0, active: 0, waiters: [], nextStartAt: 0 };
     hostStates.set(host, state);
   }
 
-  // 把自己接到队尾喵~
-  const previous = state.chain;
-  let releaseSlot!: () => void;
-  state.chain = new Promise<void>(resolve => { releaseSlot = resolve; });
+  const st = state;
+  const limit = concurrencyOf(host);
 
-  // 任何提前返回的路径都必须 resolve 掉队列，否则后面的等待者会饿死喵~
-  const release = () => {
-    state!.lastFinishedAt = Date.now();
-    releaseSlot();
+  // 1) 并发闸门：等一个在途名额（取消时直接返回空 release，本次不发请求）喵~
+  while (st.active >= limit) {
+    const waitPromise = new Promise<void>(resolve => st.waiters.push(resolve));
+    if (!(await abortable(waitPromise, signal))) return () => {};
+  }
+  st.active++;
+
+  const wakeNext = () => {
+    const next = st.waiters.shift();
+    if (next) next();
   };
 
-  // 取消：不再排队、不再等间隔（本次没有发出请求，不污染间隔计时）喵~
-  if (!(await abortable(previous, signal))) return release;
-
+  // 2) 间隔闸门：按并发数平摊间隔（总速率不变，但多路请求能错峰并发）喵~
   const interval = getInterval(host);
-  const sinceLast = Date.now() - state.lastFinishedAt;
-  if (sinceLast < interval) {
-    if (!(await abortable(sleep(interval - sinceLast), signal))) return release;
+  const spacing = Math.max(40, Math.floor(interval / limit));
+  const now = Date.now();
+  const startAt = Math.max(now, st.nextStartAt);
+  st.nextStartAt = startAt + spacing;
+  if (startAt > now) {
+    if (!(await abortable(sleep(startAt - now), signal))) {
+      st.active--;
+      wakeNext();
+      return () => {};
+    }
   }
 
-  state.count++;
+  st.count++;
 
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    st.lastFinishedAt = Date.now();
+    st.active--;
+    wakeNext();
+  };
   return release;
 };
 

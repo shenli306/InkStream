@@ -15,6 +15,51 @@ const TIMEOUT_MS = 12000;
 const MAX_BODY_SIZE = 1024 * 1024;
 const MAX_REDIRECTS = 5;
 
+// 性能优化喵~ 1) 复用 TCP/TLS 连接（每次新建 socket 在 Vercel 上要多花 TLS 握手）；
+// 2) DNS 结果短期缓存（validateTarget 每次都 lookup）；3) 页面级内存缓存（目录/章节 HTML 变化极慢）喵~
+const httpAgent = new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 20000 });
+const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 20000 });
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const dnsCache = new Map<string, { addresses: { address: string; family: number }[]; at: number }>();
+const PROXY_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROXY_CACHE_MAX_ENTRIES = 300;
+const PROXY_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+const PROXY_CACHE_MAX_ITEM = 1024 * 1024;
+type ProxyCacheEntry = { status: number; body: Buffer; headers: [string, string][]; at: number };
+const proxyCache = new Map<string, ProxyCacheEntry>();
+let proxyCacheBytes = 0;
+
+function readProxyCache(key: string): ProxyCacheEntry | null {
+  const entry = proxyCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > PROXY_CACHE_TTL_MS) {
+    proxyCache.delete(key);
+    proxyCacheBytes -= entry.body.length;
+    return null;
+  }
+  // LRU：刷新顺序
+  proxyCache.delete(key);
+  proxyCache.set(key, entry);
+  return entry;
+}
+
+function writeProxyCache(key: string, entry: ProxyCacheEntry): void {
+  if (entry.body.length > PROXY_CACHE_MAX_ITEM) return;
+  const old = proxyCache.get(key);
+  if (old) {
+    proxyCacheBytes -= old.body.length;
+    proxyCache.delete(key);
+  }
+  proxyCache.set(key, entry);
+  proxyCacheBytes += entry.body.length;
+  while ((proxyCache.size > PROXY_CACHE_MAX_ENTRIES || proxyCacheBytes > PROXY_CACHE_MAX_BYTES) && proxyCache.size > 0) {
+    const first = proxyCache.keys().next().value as string;
+    const evicted = proxyCache.get(first);
+    proxyCache.delete(first);
+    if (evicted) proxyCacheBytes -= evicted.body.length;
+  }
+}
+
 function isPrivateIp(address: string): boolean {
   const normalized = address.toLowerCase().replace(/^::ffff:/, '');
   if (isIP(normalized) === 4) {
@@ -40,7 +85,15 @@ async function validateTarget(url: URL): Promise<void> {
   if (hostname === 'localhost' || hostname.endsWith('.localhost') || isPrivateIp(hostname)) {
     throw new Error('Target host is not allowed');
   }
-  const addresses = await lookup(hostname, { all: true, verbatim: true });
+  let addresses: { address: string; family: number }[];
+  const cachedDns = dnsCache.get(hostname);
+  if (cachedDns && Date.now() - cachedDns.at < DNS_CACHE_TTL_MS) {
+    addresses = cachedDns.addresses;
+  } else {
+    addresses = await lookup(hostname, { all: true, verbatim: true });
+    if (dnsCache.size >= 500) dnsCache.clear();
+    dnsCache.set(hostname, { addresses, at: Date.now() });
+  }
   if (!addresses.length || addresses.some(({ address }) => isPrivateIp(address))) {
     throw new Error('Target host is not allowed');
   }
@@ -72,6 +125,7 @@ const requestWithTimeout = (
         method: options.method || 'GET',
         headers: (options.headers as Record<string, string>) || {},
         timeout,
+        agent: isHttps ? httpsAgent : httpAgent,
       },
       res => {
         const chunks: Buffer[] = [];
@@ -250,6 +304,17 @@ async function handle(req: NextRequest): Promise<Response> {
     const ct = req.headers.get('content-type');
     if (req.method === 'POST' && ct) headers['Content-Type'] = ct;
 
+    const proxyCacheKey = `${req.method}|${urlStr}|${finalReferer || ''}`;
+    if (req.method === 'GET') {
+      const hit = readProxyCache(proxyCacheKey);
+      if (hit) {
+        const hitHeaders = new Headers(CORS);
+        for (const [k, v] of hit.headers) hitHeaders.set(k, v);
+        hitHeaders.set('X-Proxy-Cache', 'HIT');
+        return new Response(new Uint8Array(hit.body), { status: hit.status, headers: hitHeaders });
+      }
+    }
+
     let lastError: Error | null = null;
     let finalResponse: Response | null = null;
     let finalBuffer: Buffer | null = null;
@@ -333,6 +398,7 @@ async function handle(req: NextRequest): Promise<Response> {
     const outHeaders = new Headers(CORS);
     if (contentType) outHeaders.set('Content-Type', contentType);
     if (isImage) outHeaders.set('Cache-Control', 'public, max-age=604800, immutable');
+    else if (isHtml) outHeaders.set('X-Proxy-Cache', 'MISS');
 
     finalResponse.headers.forEach((value, key) => {
       const lowerKey = key.toLowerCase();
@@ -351,6 +417,22 @@ async function handle(req: NextRequest): Promise<Response> {
       if (lowerKey === 'content-type' || lowerKey === 'cache-control') return;
       outHeaders.set(key, value);
     });
+
+    // 目录页 / 章节 HTML 入内存缓存（5 分钟）喵~ 只缓存 GET 的文本页，图片不占这里
+    if (req.method === 'GET' && finalBuffer && finalBuffer.length <= PROXY_CACHE_MAX_ITEM && (isHtml || contentTypeLower.includes('json') || contentTypeLower.startsWith('text/'))) {
+      const headerPairs: [string, string][] = [];
+      outHeaders.forEach((value, key) => {
+        if (key.toLowerCase() === 'x-proxy-cache') return;
+        headerPairs.push([key, value]);
+      });
+      writeProxyCache(proxyCacheKey, {
+        status: finalResponse.status || 200,
+        body: Buffer.from(finalBuffer),
+        headers: headerPairs,
+        at: Date.now(),
+      });
+      outHeaders.set('X-Proxy-Cache', 'MISS');
+    }
 
     return new Response(new Uint8Array(finalBuffer), {
       status: finalResponse.status || 200,

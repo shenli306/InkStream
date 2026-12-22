@@ -72,6 +72,11 @@ export interface SourceProvider {
   search: (keyword: string) => Promise<Novel[]>;
   getDetails: (novel: Novel) => Promise<Novel>;
   getChapterContent?: (chapter: Chapter) => Promise<string>;
+  /**
+   * 可选：整本批量取正文（提速）喵~
+   * 入参为一组章节，返回 Map<chapter.url, 清洗后的正文>；没返回的章节视为本批失败，交给调用方重试喵~
+   */
+  getChapterContentsBatch?: (chapters: Chapter[]) => Promise<Map<string, string>>;
   rankings?: RankingCapability;
 }
 

@@ -152,5 +152,11 @@ export const generateEpub = async (novel: Novel, coverBlob?: Blob): Promise<Blob
 
   oebps.file("toc.ncx", ncxContent);
 
-  return await zip.generateAsync({ type: "blob", mimeType: "application/epub+zip" });
+    // 正文 XHTML 用 DEFLATE（无损）压缩：体积缩小到 1/4 左右，打包和下载都快很多喵~
+    return await zip.generateAsync({
+      type: "blob",
+      mimeType: "application/epub+zip",
+      compression: "DEFLATE",
+      compressionOptions: { level: 6 },
+    });
 };

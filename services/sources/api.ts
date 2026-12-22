@@ -48,7 +48,46 @@ const SEARCH_TIMEOUT_MS: Record<string, number> = {
   '爱丽丝书屋': 15000,
 };
 
+const inflightSearches = new Map<string, Promise<Novel[]>>();
+
+/** 返回给调用方的副本：搜索结果会被后续详情/下载流程原地改 chapters，不能把缓存里的对象直接交出去喵~ */
+const cloneSearchResults = (list: Novel[]): Novel[] =>
+  list.map((n) => ({
+    ...n,
+    chapters: Array.isArray(n.chapters) ? n.chapters.map((c) => ({ ...c })) : [],
+    sources: Array.isArray(n.sources) ? n.sources.map((s) => ({ ...s })) : n.sources,
+  }));
+
+/**
+ * 搜索提速喵~
+ *   1) 5 分钟内同关键词（+同源配置）直接命中 searchCache（这个 Map 原来定义了却从没被用过）；
+ *   2) 同一关键词并发请求 single-flight 合并，只聚合一轮；
+ *   3) 返回副本，避免调用方改到缓存里的对象喵~
+ */
 export const searchNovel = async (keyword: string, source: any = 'auto', respectConfig: boolean = true): Promise<Novel[]> => {
+  const cacheKey = `${String(source)}|${String(keyword).trim().toLowerCase()}`;
+  const cacheHit = searchCache.get(cacheKey);
+  if (cacheHit && Date.now() - cacheHit.timestamp < CACHE_DURATION) {
+    console.log(`[Search] Cache hit for "${keyword}"喵~`);
+    return cloneSearchResults(cacheHit.results);
+  }
+
+  let inflight = inflightSearches.get(cacheKey);
+  if (!inflight) {
+    inflight = (async () => {
+      const list = await runSearch(keyword, source, respectConfig);
+      searchCache.set(cacheKey, { results: list, timestamp: Date.now() });
+      cleanupSearchCache();
+      return list;
+    })().finally(() => {
+      inflightSearches.delete(cacheKey);
+    });
+    inflightSearches.set(cacheKey, inflight);
+  }
+  return cloneSearchResults(await inflight);
+};
+
+const runSearch = async (keyword: string, source: any = 'auto', respectConfig: boolean = true): Promise<Novel[]> => {
   // Check if keyword is a URL
   if (isUrl(keyword)) {
       console.log(`[Search] Detected URL: ${keyword}喵~`);
@@ -335,42 +374,102 @@ export const downloadAndParseNovel = async (
       }
     };
 
-    const input = novel.chapters.map(c => limit(() => fetchChapter(c)));
+    // 批量通道（提速）：provider 提供 getChapterContentsBatch 时（爱丽丝书屋主站章节），
+    // 一次请求带 16 章，服务端并发抓 + 共用票据 + 命中文正缓存，浏览器调用次数直降 16 倍喵~
+    const sourceProvider = PROVIDERS.find(p => name.includes(p.key) || name.includes(p.name));
+    const batchGet = sourceProvider?.getChapterContentsBatch;
+    const batchChapters = batchGet && !isWanbenge
+      ? novel.chapters.filter(c => c.url && !c.url.includes('alicesw.cc'))
+      : [];
+    const useBatch = !!batchGet && batchChapters.length >= 6;
+    if (useBatch && batchGet) {
+      const BATCH_SIZE = 16;
+      const batchLimit = pLimit(isBqgui ? 2 : 3);
+      const batches: Chapter[][] = [];
+      for (let i = 0; i < batchChapters.length; i += BATCH_SIZE) {
+        batches.push(batchChapters.slice(i, i + BATCH_SIZE));
+      }
+      console.log(`[Download] Batch mode: ${batchChapters.length} chapters in ${batches.length} batches喵~`);
+      await Promise.all(
+        batches.map(batch => batchLimit(async () => {
+          if (signal?.aborted) return;
+          const reportOne = (ch: Chapter, ok: boolean) => {
+            if (ok) ch.content = ok && ch.content ? ch.content : ch.content;
+            completed++;
+            if (!signal?.aborted) {
+              onProgress(
+                `下载中: ${ch.title} (${completed}/${novel.chapters.length}) ${failedCount > 0 ? `[失败${failedCount}]` : ''}`,
+                Math.floor((completed / novel.chapters.length) * 100)
+              );
+            }
+          };
+          try {
+            const map = await retry(() => batchGet(batch), 1, 300, `批次(${batch.length}章)`, signal);
+            for (const ch of batch) {
+              const content = ch.url ? map.get(ch.url) : undefined;
+              if (content && content !== '获取失败') {
+                ch.content = content;
+              } else {
+                ch.content = '获取失败';
+                failedCount++;
+              }
+              reportOne(ch, true);
+            }
+          } catch (e) {
+            if (signal?.aborted) return;
+            console.warn('[Download] batch failed', e);
+            for (const ch of batch) {
+              ch.content = '获取失败';
+              failedCount++;
+              reportOne(ch, false);
+            }
+          }
+        }))
+      );
+    }
+
+    // 剩余章节（未走批量的：镜像章节 / 其他源）走原来的单章并发通道喵~
+    const remainingChapters = useBatch
+      ? novel.chapters.filter(c => c.content !== '获取失败' && !c.content)
+      : novel.chapters;
+    const input = remainingChapters.map(c => limit(() => fetchChapter(c)));
     await Promise.all(input);
 
-    // 第二轮「补下载」：第一轮里偶发失败（上游抖一下 / 函数超时 / 临时限流）的章节，
-    // 按顺序再补一次：单并发 + 800ms 间隔，避免 4 个并发失败后又同时撞回上游喵~
+    // 第二轮「补下载」：第一轮里偶发失败（上游抖一下 / 函数超时 / 临时限流）的章节再补一次。
+    // 原来串行 + 每章干等 800ms；现在 4 路并发 + 短间隔，失败面大时快 10 倍以上喵~
     if (failedCount > 0 && !signal?.aborted) {
       const failedChapters = novel.chapters.filter(c => c.content === "获取失败");
       let recovered = 0;
       let idx = 0;
-      for (const chapter of failedChapters) {
-        if (signal?.aborted) break;
-        idx++;
-        onProgress(
-          `补下载失败章节 (${idx}/${failedChapters.length})...`,
-          Math.floor(((completed - failedCount) / novel.chapters.length) * 100)
-        );
-        await sleepWithAbort(800, signal);
-        if (signal?.aborted) break;
-        try {
-          const provider = resolveProvider(chapter);
-          if (!chapter.url || !provider?.getChapterContent) continue;
-          const text = await retry(async () => {
-            const content = await provider.getChapterContent!(chapter);
-            if (!content || content === "获取失败") {
-              throw new Error("Content extraction returned empty or failed");
-            }
-            return content;
-          }, 1, 1200, `补下载 ${chapter.title}`, signal);
-          chapter.content = text;
-          recovered++;
-          failedCount--;
-        } catch (e) {
-          if (signal?.aborted) break;
-          console.warn(`Failed to refetch chapter ${chapter.title}`, e);
-        }
-      }
+      const retryLimit = pLimit(4);
+      const retryPercent = () => Math.floor(((completed - failedCount) / novel.chapters.length) * 100);
+      await Promise.all(
+        failedChapters.map(chapter => retryLimit(async () => {
+          if (signal?.aborted) return;
+          idx++;
+          onProgress(`补下载失败章节 (${idx}/${failedChapters.length})...`, retryPercent());
+          await sleepWithAbort(200, signal);
+          if (signal?.aborted) return;
+          try {
+            const provider = resolveProvider(chapter);
+            if (!chapter.url || !provider?.getChapterContent) throw new Error('No provider for chapter URL');
+            const text = await retry(async () => {
+              const content = await provider.getChapterContent!(chapter);
+              if (!content || content === "获取失败") {
+                throw new Error("Content extraction returned empty or failed");
+              }
+              return content;
+            }, 1, 800, `补下载 ${chapter.title}`, signal);
+            if (signal?.aborted) return;
+            chapter.content = text;
+            recovered++;
+            failedCount--;
+          } catch (e) {
+            if (signal?.aborted) return;
+            console.warn(`Failed to refetch chapter ${chapter.title}`, e);
+          }
+        }))
+      );
       console.log(`[Download] 补下载完成：补回 ${recovered} 章，仍失败 ${failedCount} 章喵~`);
     }
 

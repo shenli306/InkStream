@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
+import { createTtlCache, cached } from '@/services/sources/server/memoryCache';
 
 /**
  * 笔趣阁(GUI) 服务端桥接喵~
@@ -24,6 +25,21 @@ const BQG_REFERER = 'https://www.bqg360.cc/';
 const DESKTOP_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 const TIMEOUT_MS = 12000;
+
+// 上游数据变动很慢（书信息、目录几乎不变，章节正文更不变）——加进程内缓存 + single-flight，
+// 同一本书的 book/booklist 只打一次上游，章节按 token 缓存，重复下载/重试直接命中喵~
+const SEARCH_TTL_MS = 2 * 60 * 1000;
+const BOOK_TTL_MS = 10 * 60 * 1000;
+const CHAPTER_TTL_MS = 30 * 60 * 1000;
+const upstreamCache = createTtlCache<{ text: string; json: any }>(1500);
+const upstreamInflight = new Map<string, Promise<{ text: string; json: any }>>();
+
+async function upstreamCached(path: string, ttlMs: number): Promise<{ text: string; json: any }> {
+  return cached(upstreamCache, upstreamInflight, path, ttlMs, async () => {
+    const text = await upstream(path);
+    return { text, json: JSON.parse(text) };
+  });
+}
 
 function enaes(obj: { id: number; chapterid: number }): string {
   const code = crypto.createHash('md5').update('book@token.html').digest('hex');
@@ -68,33 +84,37 @@ export async function GET(req: NextRequest) {
   const action = sp.get('action') || '';
 
   try {
-    let text: string;
+    let result: { text: string; json: any };
+    let cacheHeaders: Record<string, string> = { 'Cache-Control': 'no-store' };
 
     if (action === 'search') {
       const q = (sp.get('q') || '').trim();
       if (!q) return NextResponse.json({ error: 'missing q' }, { status: 400 });
-      text = await upstream(`/api/search?q=${encodeURIComponent(q)}`);
+      result = await upstreamCached(`/api/search?q=${encodeURIComponent(q)}`, SEARCH_TTL_MS);
+      cacheHeaders = { 'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=300' };
     } else if (action === 'book') {
       const id = toPositiveInt(sp.get('id'));
       if (!id) return NextResponse.json({ error: 'missing or invalid id' }, { status: 400 });
-      text = await upstream(`/api/book?id=${id}`);
+      result = await upstreamCached(`/api/book?id=${id}`, BOOK_TTL_MS);
+      cacheHeaders = { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1800' };
     } else if (action === 'booklist') {
       const id = toPositiveInt(sp.get('id'));
       if (!id) return NextResponse.json({ error: 'missing or invalid id' }, { status: 400 });
-      text = await upstream(`/api/booklist?id=${id}`);
+      result = await upstreamCached(`/api/booklist?id=${id}`, BOOK_TTL_MS);
+      cacheHeaders = { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1800' };
     } else if (action === 'chapter') {
       const id = toPositiveInt(sp.get('id'));
       const cid = toPositiveInt(sp.get('cid'));
       if (!id || !cid) return NextResponse.json({ error: 'missing or invalid id/cid' }, { status: 400 });
       const token = enaes({ id, chapterid: cid });
-      text = await upstream(`/api/chapter?token=${encodeURIComponent(token)}`);
+      result = await upstreamCached(`/api/chapter?token=${encodeURIComponent(token)}`, CHAPTER_TTL_MS);
+      cacheHeaders = { 'Cache-Control': 'public, s-maxage=1800, stale-while-revalidate=3600' };
     } else {
       return NextResponse.json({ error: 'unknown action' }, { status: 400 });
     }
 
-    const json = JSON.parse(text);
-    return NextResponse.json(json, {
-      headers: { 'Cache-Control': 'no-store' },
+    return NextResponse.json(result.json, {
+      headers: cacheHeaders,
     });
   } catch (e: any) {
     return NextResponse.json(
