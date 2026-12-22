@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services/sources/shared/aliceCrypto';
-import { fetchMirrorRankings, fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
+import { fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
 import { fetchMainRankings } from '../../../services/sources/server/aliceRankings';
 
 /**
@@ -305,33 +305,19 @@ export async function GET(req: NextRequest) {
 
     if (action === 'rankings') {
       const type = (sp.get('type') || 'hot').trim();
-      const page = Math.max(1, Number(sp.get('page') || 1) || 1);
+      const page = Math.max(1, Math.floor(Number(sp.get('page') || 1) || 1));
       const period = (sp.get('period') || '').trim();
-      // 优先主站 JSON API（运营位）：不经过镜像站，Vercel 出口也能用
+      // 只走主站 JSON API（运营位）。镜像站 alicesw.cc 的 /rank/ 是旧站的另一份榜单，
+      // 回退过去会显示「和网站不一样」的榜单，所以主站失败就直接报错，让前端重试。
       try {
         const data = await fetchMainRankings(type, page, period || undefined);
         return NextResponse.json(
           { ok: true, source: 'main', ...data },
-          { headers: { 'Cache-Control': 'no-store' } }
+          // 站点每 5 分钟刷新榜单：CDN 缓存 60s，期间后台再验证 300s，重复访问直接命中边缘节点
+          { headers: { 'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300' } }
         );
       } catch (mainErr: any) {
-        // 主站失败（网络不可达 / 块被撤下）→ 回退镜像站旧 HTML 榜单
-        // 主站新 key → 镜像站旧 key（镜像站只认 total/day/week/month/new/saves/recommend/complete）
-        const mirrorTypeMap: Record<string, string> = {
-          hot: 'total', rising: 'total', serial: 'total', words: 'total', favorites: 'saves',
-        };
-        const mirrorType = mirrorTypeMap[type] || type;
-        try {
-          const data = await fetchMirrorRankings(mirrorType, page);
-          return NextResponse.json(
-            { ok: true, source: 'mirror', ...data },
-            { headers: { 'Cache-Control': 'no-store' } }
-          );
-        } catch (mirrorErr: any) {
-          throw new Error(
-            `主站：${mainErr?.message || mainErr}；镜像站：${mirrorErr?.message || mirrorErr}`
-          );
-        }
+        throw new Error(`榜单加载失败：${mainErr?.message || mainErr}`);
       }
     }
 

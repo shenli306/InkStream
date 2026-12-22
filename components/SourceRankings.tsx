@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { PROVIDERS } from '../services/source';
 import type { Novel } from '../types';
-import type { RankingPageData } from '../services/sources/shared/types';
+import type { RankingCapability, RankingPageData } from '../services/sources/shared/types';
 
 interface SourceRankingsProps {
   sourceName: string;
@@ -17,8 +17,99 @@ interface SourceRankingsProps {
   onPickNovel: (novel: Novel) => void;
 }
 
-/** 模块级缓存：返回书源列表再进来不用重新请求 */
-const pageCache = new Map<string, RankingPageData>();
+/**
+ * 模块级缓存：返回书源列表 / 进详情再回来不用重新请求，也不闪骨架喵~
+ * 5 分钟内的缓存算「新鲜」直接命中；过期了也先把旧榜单顶上，再后台静默刷新。
+ */
+const PAGE_CACHE_TTL_MS = 5 * 60_000;
+const PAGE_CACHE_MAX = 64;
+interface PageCacheEntry {
+  data: RankingPageData;
+  at: number;
+}
+const pageCache = new Map<string, PageCacheEntry>();
+/** 在途请求：同一榜单同一页同时只会有一个请求（组件 effect 与后台预取共用） */
+const inflightPages = new Map<string, Promise<RankingPageData>>();
+
+const cacheKeyOf = (prefix: string, type: string, page: number): string => `${prefix}:${type}:${page}`;
+
+const readPageCache = (key: string): { entry: PageCacheEntry | null; fresh: boolean } => {
+  const entry = pageCache.get(key);
+  if (!entry) return { entry: null, fresh: false };
+  return { entry, fresh: Date.now() - entry.at < PAGE_CACHE_TTL_MS };
+};
+
+const writePageCache = (key: string, data: RankingPageData) => {
+  if (pageCache.size >= PAGE_CACHE_MAX && !pageCache.has(key)) {
+    const oldest = [...pageCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) pageCache.delete(oldest[0]);
+  }
+  pageCache.set(key, { data, at: Date.now() });
+};
+
+const loadRankingPage = (
+  ranking: RankingCapability,
+  prefix: string,
+  type: string,
+  page: number
+): Promise<RankingPageData> => {
+  const key = cacheKeyOf(prefix, type, page);
+  const { entry, fresh } = readPageCache(key);
+  if (entry && fresh) return Promise.resolve(entry.data);
+  const running = inflightPages.get(key);
+  if (running) return running;
+  const task = ranking
+    .fetchPage(type, page)
+    .then((res) => {
+      writePageCache(key, res);
+      return res;
+    })
+    .finally(() => {
+      inflightPages.delete(key);
+    });
+  inflightPages.set(key, task);
+  return task;
+};
+
+/** 当前页到手后，按顺序在后台预取下一页 + 其他榜单第一页，翻页 / 切榜单秒开喵~ */
+const prefetchAround = (
+  ranking: RankingCapability,
+  prefix: string,
+  currentType: string,
+  current: RankingPageData,
+  allTypes: { key: string }[]
+) => {
+  const jobs: Array<{ type: string; page: number }> = [];
+  if (current.totalPages > current.page) jobs.push({ type: currentType, page: current.page + 1 });
+  for (const t of allTypes) {
+    if (t.key !== currentType) jobs.push({ type: t.key, page: 1 });
+  }
+  if (jobs.length === 0) return;
+  const run = (index: number) => {
+    if (index >= jobs.length) return;
+    const job = jobs[index];
+    const next = () => setTimeout(() => run(index + 1), 120);
+    const { fresh } = readPageCache(cacheKeyOf(prefix, job.type, job.page));
+    if (fresh) {
+      next();
+      return;
+    }
+    const task = loadRankingPage(ranking, prefix, job.type, job.page);
+    task.then(next, next);
+  };
+  // 稍等一拍再开始，别和当前页的渲染抢带宽
+  setTimeout(() => run(0), 350);
+};
+
+const friendlyRankError = (raw: unknown): string => {
+  const msg = String((raw as any)?.message || raw || '');
+  if (!msg) return '榜单加载失败，请稍后再试';
+  if (/timeout|abort/i.test(msg)) return '榜单加载超时，请点击重试';
+  if (/HTTP 5\d\d|Failed to fetch|NetworkError|Load failed|network/i.test(msg)) {
+    return '榜单暂时加载失败，请稍后重试';
+  }
+  return msg.length > 120 ? '榜单加载失败，请稍后重试' : msg;
+};
 
 /**
  * 模块级视图记忆：从榜单点进详情页再返回时，回到原来的榜单类型和页码，
@@ -61,7 +152,7 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   // 缓存里有就直接用缓存当首屏数据：返回榜单时不再闪骨架、也不再发请求喵~
   const [data, setData] = useState<RankingPageData | null>(() => {
     if (!ranking || !initialView.type) return null;
-    return pageCache.get(`${cachePrefix}:${initialView.type}:${initialView.page}`) ?? null;
+    return readPageCache(cacheKeyOf(cachePrefix, initialView.type, initialView.page)).entry?.data ?? null;
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,32 +167,39 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
     viewMemory.set(cachePrefix, { type, page });
   }, [cachePrefix, type, page]);
 
-  // 拉取当前榜单页（带模块级缓存）喵~
+  // 拉取当前榜单页：新鲜缓存直接命中；过期缓存先展示再后台刷新；同一页在途请求复用喵~
   useEffect(() => {
     if (!ranking || !type) return;
-    const cacheKey = `${cachePrefix}:${type}:${page}`;
-    const cached = pageCache.get(cacheKey);
-    if (cached) {
-      setData(cached);
+    const key = cacheKeyOf(cachePrefix, type, page);
+    const { entry, fresh } = readPageCache(key);
+    let cancelled = false;
+
+    if (entry) {
+      setData(entry.data);
       setError(null);
+    }
+    if (fresh) {
       setLoading(false);
       return;
     }
 
-    let cancelled = false;
     setLoading(true);
-    setError(null);
-    ranking
-      .fetchPage(type, page)
+    if (!entry) setError(null);
+
+    loadRankingPage(ranking, cachePrefix, type, page)
       .then((res) => {
         if (cancelled) return;
-        pageCache.set(cacheKey, res);
         setData(res);
+        setError(null);
+        prefetchAround(ranking, cachePrefix, type, res, types);
       })
       .catch((e: any) => {
         if (cancelled) return;
-        setData(null);
-        setError(e?.message || '榜单加载失败，请稍后再试');
+        // 已有旧榜单可看时保留旧数据，彻底没数据才展示错误卡片
+        if (!entry) {
+          setData(null);
+          setError(friendlyRankError(e));
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -110,7 +208,7 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
     return () => {
       cancelled = true;
     };
-  }, [ranking, provider, sourceName, type, page, reloadTick]);
+  }, [ranking, provider, sourceName, type, page, reloadTick, cachePrefix, types]);
 
   // 分段控件的滑块位置（font / 尺寸变化后重新量一次）喵~
   useEffect(() => {
@@ -138,15 +236,23 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
     };
   }, [type, types.length]);
 
+  const peekCached = useCallback(
+    (t: string, p: number): RankingPageData | null =>
+      readPageCache(cacheKeyOf(cachePrefix, t, p)).entry?.data ?? null,
+    [cachePrefix]
+  );
+
   const selectType = useCallback(
     (next: string) => {
       if (next === type) return;
+      const cached = peekCached(next, 1);
       setType(next);
       setPage(1);
-      setData(null);
+      setData(cached);
       setError(null);
+      setLoading(!cached);
     },
-    [type]
+    [type, peekCached]
   );
 
   const goPage = useCallback(
@@ -155,16 +261,18 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
       if (next < 1) return;
       const max = data?.totalPages ?? 1;
       if (next > max) return;
-      setData(null);
+      const cached = peekCached(type, next);
+      setData(cached);
+      setError(null);
       setPage(next);
+      setLoading(!cached);
     },
-    [data, loading]
+    [data, loading, peekCached, type]
   );
 
   const refresh = useCallback(() => {
     if (!ranking || !type) return;
-    pageCache.delete(`${cachePrefix}:${type}:${page}`);
-    setData(null);
+    pageCache.delete(cacheKeyOf(cachePrefix, type, page));
     setReloadTick((t) => t + 1);
   }, [ranking, type, page, cachePrefix]);
 
