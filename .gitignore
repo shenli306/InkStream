@@ -49,3 +49,8 @@ next-env.d.ts
 /.p.txt
 /.sp2.cjs
 /.start-test*.txt
+
+# Remotion 动效工厂的临时渲染产物
+/remotion/out/
+/remotion/.remotion/
+

@@ -58,6 +58,9 @@ components/
 ├── BookCard.tsx             搜索结果卡片
 ├── ChapterDrawer.tsx        章节目录抽屉
 ├── CuteProgress.tsx         取书进度条
+├── HeroBackdrop.tsx         首页墨色流光背景（hero-ink.webm，减速偏好时退回静态 poster）
+├── StateMotion.tsx          搜索中 / 无结果 / 打包完成的状态小动效
+├── DetailCover.tsx          详情页封面：3D 倾斜 + 主色光晕 + 扫光 + 完成彩带
 ├── Reader.tsx               阅读器
 ├── ReaderSettingsPanel.tsx  阅读设置面板
 ├── SourceSelector.tsx       书源管理面板（搜索框输入 `3068` 打开）：书源开关 + 点击书源进入排行榜单
@@ -81,6 +84,9 @@ services/
     └── shared/              常量、类型、DOM、抓取、限流、缓存、文本清洗
 scrapling/                    自适应抓取基础设施（SmartSelector / AdaptiveFetcher / SelectorRegistry / ElementTracker）
 hooks/useReaderSettings.ts    阅读设置（localStorage 持久化）
+hooks/usePrefersReducedMotion.ts  系统「减弱动态效果」监听
+public/motion/                页面用的动效静音视频（webm）+ hero-poster.webp
+remotion/                     Remotion 动效素材工厂（渲染上面这些视频，见 remotion/README.md）
 utils/cover.ts                封面 URL 解析
 types.ts                      Novel / Chapter / AppState
 sources/huanmengacg.json      Legado 书源规则样例
@@ -140,6 +146,13 @@ sources/huanmengacg.json      Legado 书源规则样例
 
 - **背景**：`app/tokens.css` 的 `--bg-atmosphere` —— 纯黑底 + 左右下角紫辉 + 底部紫晕，参数是按设计稿做数值拟合（不是手调）出来的，实测区域 MAE 1.4~2.9 / 255。
 - **灵动岛**：状态驱动的尺寸分档 + `@property --island-progress` 平滑进度环 + 展开面板；玻璃底色用 `color-mix` 真半透明（74%），带内高光描边与噪点层。
+- **Remotion 动效**：`remotion/` 工程把 6 个动效渲染成静音 VP9 透明视频放在 `public/motion/`，由页面直接 `<video>` 引用（生成命令、尺寸与调参见 [`remotion/README.md`](./remotion/README.md)）：
+  - 首页背景 `<HeroBackdrop>`：`hero-ink.webm` 铺满视口，进入搜索 / 详情时自动压暗到 38%；
+  - 搜索中 `searching-ink.webm`、无结果 `empty-ink.webm`、打包完成 `pack-done.webm`（`<StateMotion>` / `<DetailCover celebrate>`）；
+  - 榜单前三名 `.ss-rank-num.is-top` 的流光环 `rank-1/2/3.webm`；
+  - 详情页封面 `<DetailCover>`：鼠标悬停 3D 倾斜 + 从封面采样主色的光晕 + 扫光，下载完成时叠加彩带；
+  - 分享竖屏视频 `BookShare`（`npm run render:share`，按需导出 mp4）。
+- **减弱动态效果**：系统开启 `prefers-reduced-motion: reduce` 时只保留静态 `hero-poster.webp`，其余动效视频全部不加载 / 不显示。
 - 移动端：
 
 <img src="docs/screenshots/mobile.png" width="260" alt="移动端首页">
@@ -147,6 +160,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 ## 📖 文档
 
 - `docs/git-auth.md` — Git / GitHub 认证方式
+- `remotion/README.md` — 动效素材工厂：产物对照 / 重新渲染 / 调参 / 许可提示
 - `docs/source-vercel-options.md` — 书源在 Vercel 上的可用方案对比
 - `docs/lightpillar-analysis.md` — LightPillar 光柱组件技术分析
 - `docs/legado-source-converter.md` — Legado 书源规则转换

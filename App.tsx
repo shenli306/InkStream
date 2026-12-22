@@ -16,6 +16,9 @@ import { CuteProgress } from './components/CuteProgress';
 import { BookCard } from './components/BookCard';
 import { Reader } from './components/Reader';
 import { SourceSelector } from './components/SourceSelector';
+import { HeroBackdrop } from './components/HeroBackdrop';
+import { StateMotion } from './components/StateMotion';
+import { DetailCover } from './components/DetailCover';
 
 import { resolveCoverUrl } from './utils/cover';
 
@@ -44,6 +47,8 @@ export default function App() {
     state === AppState.IDLE && !selectedNovel && searchResults.length === 0 && !showSourceSelector;
   
   const resolvedCoverUrl = resolveCoverUrl(selectedNovel?.coverUrl);
+  // 搜索结果为空时复用 error 提示文案，但渲染成「无结果」插画而不是红色报错条
+  const isEmptyResult = error === '未找到相关小说，请更换关键词或检查小说名是否正确。';
   
   // sourceKey is now internal and defaults to 'auto' for unified search
   const sourceKey = 'auto';
@@ -426,6 +431,9 @@ export default function App() {
       }}
     >
 
+      {/* Remotion 渲染的 Hero 背景（方案 1）：8 秒循环墨色极光，有内容时自动压暗 */}
+      <HeroBackdrop dim={!isHomeIdle} />
+
       {/* 水墨点缀：黑白墨色在暗底上浮动 */}
       <div className="ink-decoration" aria-hidden="true" />
 
@@ -519,7 +527,25 @@ export default function App() {
                   </div>
                 </form>
 
-                {error && (
+                {state === AppState.SEARCHING && (
+                  <div className="-mt-3 flex flex-col items-center gap-1 animate-enter-fade" aria-hidden="true">
+                    <StateMotion name="searching" className="w-16 h-16 sm:w-20 sm:h-20" />
+                    <span className="text-xs sm:text-sm text-content-tertiary font-light">
+                      正在翻遍各个书源…
+                    </span>
+                  </div>
+                )}
+
+                {error && (isEmptyResult ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="-mt-2 flex flex-col items-center text-center gap-1 animate-enter-fade max-w-lg mx-auto"
+                  >
+                    <StateMotion name="empty" className="w-52 sm:w-64 max-w-full h-auto" />
+                    <span className="text-sm text-content-tertiary">{error}</span>
+                  </div>
+                ) : (
                   <div role="alert" aria-live="polite" className="mt-4 flex flex-col items-center justify-center gap-2 text-state-danger bg-state-danger/10 py-3 px-6 rounded-lg border border-state-danger/30 animate-enter-fade max-w-lg mx-auto text-center">
                     <div className="flex items-center gap-2">
                       <AlertCircle size={16} />
@@ -527,7 +553,7 @@ export default function App() {
                     </div>
                     <span className="text-xs text-state-danger/60">如果是网络问题，请尝试点击搜索按钮重试</span>
                   </div>
-                )}
+                ))}
               </div>
             )}
 
@@ -560,21 +586,12 @@ export default function App() {
               <div className="flex flex-col md:flex-row gap-6 sm:gap-8 md:gap-12 relative z-10">
                 {/* Cover Mockup */}
                 <div className="w-full md:w-1/3 flex flex-col items-center">
-                  <div className="w-36 sm:w-48 aspect-[2/3] bg-gradient-to-br from-raised to-elevated rounded-md shadow-lg flex items-center justify-center border border-subtle mb-5 sm:mb-8 relative overflow-hidden group">
-                    {resolvedCoverUrl ? (
-                      <img 
-                        src={resolvedCoverUrl} 
-                        alt={selectedNovel.title}
-                        width={192}
-                        height={288}
-                        className="w-full h-full object-cover" 
-                      />
-                    ) : (
-                      <div className="absolute inset-0 bg-gradient-to-t from-elevated/90 to-transparent flex items-center justify-center">
-                        <span className="text-4xl font-serif text-content-disabled">书</span>
-                      </div>
-                    )}
-                  </div>
+                  <DetailCover
+                    title={selectedNovel.title}
+                    coverUrl={resolvedCoverUrl}
+                    seed={selectedNovel.id}
+                    celebrate={state === AppState.COMPLETE}
+                  />
 
                   {/* Action Button */}
                   {state === AppState.PREVIEW || state === AppState.COMPLETE ? (

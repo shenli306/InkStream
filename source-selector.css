@@ -691,6 +691,35 @@
   color: #e39a63;
 }
 
+/* 前三名徽章流光：Remotion 渲染的 3 秒透明底 WebM，垫在数字后面 */
+.ss-rank-num {
+  position: relative;
+  isolation: isolate;
+}
+
+.ss-rank-num__text {
+  position: relative;
+  z-index: 1;
+}
+
+.ss-rank-shine {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 54px;
+  height: 54px;
+  margin: -27px 0 0 -27px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.95;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-rank-shine {
+    display: none;
+  }
+}
+
 .ss-rank-cover {
   position: relative;
   flex-shrink: 0;

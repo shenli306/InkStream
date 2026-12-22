@@ -1,0 +1,30 @@
+{
+  "name": "inkstream-motion",
+  "version": "1.0.0",
+  "private": true,
+  "description": "InkStream 的 Remotion 动效素材工厂：渲染在 public/motion/ 下供页面直接引用",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render:hero": "remotion render src/index.ts HeroInk ../public/motion/hero-ink.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=30",
+    "render:poster": "remotion still src/index.ts HeroInk ../public/motion/hero-poster.webp --image-format=webp --frame=0",
+    "render:searching": "remotion render src/index.ts SearchingInk ../public/motion/searching-ink.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=28",
+    "render:empty": "remotion render src/index.ts EmptyInk ../public/motion/empty-ink.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=28",
+    "render:pack": "remotion render src/index.ts PackDone ../public/motion/pack-done.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=26",
+    "render:rank1": "remotion render src/index.ts RankShine ../public/motion/rank-1.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=28 --props=./props/rank-1.json",
+    "render:rank2": "remotion render src/index.ts RankShine ../public/motion/rank-2.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=28 --props=./props/rank-2.json",
+    "render:rank3": "remotion render src/index.ts RankShine ../public/motion/rank-3.webm --codec=vp9 --image-format=png --pixel-format=yuva420p --crf=28 --props=./props/rank-3.json",
+    "render:all": "npm run render:hero && npm run render:poster && npm run render:searching && npm run render:empty && npm run render:pack && npm run render:rank1 && npm run render:rank2 && npm run render:rank3",
+    "render:share": "remotion render src/index.ts BookShare out/book-share.mp4 --codec=h264 --crf=20",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.551",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "^4.0.551"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "typescript": "^5.6.0"
+  }
+}

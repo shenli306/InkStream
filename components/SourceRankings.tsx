@@ -270,7 +270,21 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
                       data-rank={entry.rank}
                       aria-label={`第 ${entry.rank} 名`}
                     >
-                      {entry.rank}
+                      {entry.rank <= 3 && (
+                        <video
+                          className="ss-rank-shine"
+                          src={`/motion/rank-${entry.rank}.webm`}
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          preload="auto"
+                          aria-hidden="true"
+                          tabIndex={-1}
+                          data-motion="rank"
+                        />
+                      )}
+                      <span className="ss-rank-num__text">{entry.rank}</span>
                     </span>
                     <span className="ss-rank-cover">
                       {entry.novel.coverUrl ? (

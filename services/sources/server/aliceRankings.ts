@@ -143,7 +143,7 @@ export function mapRankBook(book: any, page: number, index: number): MirrorRankE
   const updated = formatShanghaiTime(text(book?.last_chapter_at) || text(book?.updated_at));
 
   return {
-    rank: Math.max(1, page - 1) * PAGE_SIZE + index + 1,
+    rank: (Math.max(1, page) - 1) * PAGE_SIZE + index + 1,
     bookId: id,
     title,
     author: authorOf(book),

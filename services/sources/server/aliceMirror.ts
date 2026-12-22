@@ -106,7 +106,7 @@ async function fetchHtml(pathAndQuery: string): Promise<string> {
       return da - db;
     })
     .map((i) => `${ALICE_MIRROR_HOSTS[i]}${pathAndQuery}`);
-  const headers = {
+  const headers: Record<string, string> = {
     'User-Agent': DESKTOP_UA,
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9',
