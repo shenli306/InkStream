@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services/sources/shared/aliceCrypto';
 import { fetchMirrorRankings, fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
+import { fetchMainRankings } from '../../../services/sources/server/aliceRankings';
 
 /**
  * 爱丽丝书屋服务端桥接喵~
@@ -13,8 +14,9 @@ import { fetchMirrorRankings, fetchMirrorBook, fetchMirrorChapter } from '../../
  *                                       GET /api/v1/chapters/<no>（X-Reader-Token / X-Reader-Shield），
  *                                       content 为空时解开 content_encoded（见 shared/aliceCrypto.ts）
  *
- * 镜像站（alicesw.cc，HTML 渲染）的榜单 / 详情目录 / 正文：
- *   rankings &type=&page=              → /rank/ 排行榜单（默认 total 总榜）
+ * 排行榜单：
+ *   rankings &type=&page=              → 主站运营位 JSON API（/api/v1/operations/blocks，2026-12 改版），
+ *                                       失败时回退镜像站 /rank/ 旧 HTML（alicesw.cc，HTML 渲染）
  *   mirror-book &id=                   → /book/<id>.html + /index/<id>/?page=1..N
  *   mirror-chapter &id=&cid=           → /book/<id>/<cid>.html 及同章 _n.html 分页
  */
@@ -178,10 +180,35 @@ export async function GET(req: NextRequest) {
     }
 
     if (action === 'rankings') {
-      const type = (sp.get('type') || 'total').trim();
+      const type = (sp.get('type') || 'hot').trim();
       const page = Math.max(1, Number(sp.get('page') || 1) || 1);
-      const data = await fetchMirrorRankings(type, page);
-      return NextResponse.json({ ok: true, ...data }, { headers: { 'Cache-Control': 'no-store' } });
+      const period = (sp.get('period') || '').trim();
+      // 优先主站 JSON API（运营位）：不经过镜像站，Vercel 出口也能用
+      try {
+        const data = await fetchMainRankings(type, page, period || undefined);
+        return NextResponse.json(
+          { ok: true, source: 'main', ...data },
+          { headers: { 'Cache-Control': 'no-store' } }
+        );
+      } catch (mainErr: any) {
+        // 主站失败（网络不可达 / 块被撤下）→ 回退镜像站旧 HTML 榜单
+        // 主站新 key → 镜像站旧 key（镜像站只认 total/day/week/month/new/saves/recommend/complete）
+        const mirrorTypeMap: Record<string, string> = {
+          hot: 'total', rising: 'total', serial: 'total', words: 'total', favorites: 'saves',
+        };
+        const mirrorType = mirrorTypeMap[type] || type;
+        try {
+          const data = await fetchMirrorRankings(mirrorType, page);
+          return NextResponse.json(
+            { ok: true, source: 'mirror', ...data },
+            { headers: { 'Cache-Control': 'no-store' } }
+          );
+        } catch (mirrorErr: any) {
+          throw new Error(
+            `主站：${mainErr?.message || mainErr}；镜像站：${mirrorErr?.message || mirrorErr}`
+          );
+        }
+      }
     }
 
     if (action === 'mirror-book') {
@@ -210,7 +237,8 @@ export async function GET(req: NextRequest) {
   } catch (e: any) {
     const raw = e?.message || 'alice upstream failed';
     // 镜像站对数据中心出口常返回 503/403 限流：已做主机回退+重试，这里给出可操作的提示
-    const message = /HTTP 503|HTTP 403|503|403/.test(raw)
+    const rateLimited = /HTTP 503|HTTP 403|503|403/.test(raw);
+    const message = rateLimited && !raw.startsWith('主站：')
       ? `镜像站当前限流（已自动切换主机重试）：${raw}`
       : raw;
     return NextResponse.json(

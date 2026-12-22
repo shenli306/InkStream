@@ -16,10 +16,13 @@
  * detailUrl 约定：`https://www.alicesw.com/books/<book_no>?id=<内部 id>`
  * （站点页面用 book_no，但目录接口要内部 id，所以把内部 id 存在 query 里）
  *
- * 排行榜单 / 镜像站（2026-12 新增）喵~
- *   主站 API 在部分网络不可达，榜单和详情/目录/正文改走同源 /api/alice 的镜像 action
- *   （alicesw.cc 是 HTML 站，解析在 services/sources/server/aliceMirror.ts）：
- *     action=rankings&type=&page=   → 榜单页（total/day/week/month/new/saves/recommend/complete）
+ * 排行榜单（2026-12 主站改版后走运营位 JSON API）喵~
+ *   榜单页 HTML 已不再内嵌 bl-book 卡片，旧选择器全部失效；主站接口：
+ *     GET /api/v1/operations/blocks?placement=ranking
+ *     GET /api/v1/operations/blocks/<id>/books?page=&page_size=&period=&guest=1
+ *   由同源 /api/alice?action=rankings 在服务端请求并映射成统一条目，失败时回退镜像站旧 HTML：
+ *     action=rankings&type=&page=   → 榜单页（rising/hot/serial/new/favorites/words；
+ *                                      兼容旧 key total/day/week/month/saves/recommend/complete）
  *     action=mirror-book&id=        → 详情 + 全部章节
  *     action=mirror-chapter&id=&cid=→ 章节正文
  *   镜像书籍的 detailUrl 形如 `https://www.alicesw.cc/book/<id>.html`，
@@ -73,16 +76,14 @@ const statusFromLabel = (label: string): Novel['status'] => {
   return 'Unknown';
 };
 
-/** 爱丽丝书屋排行榜单（镜像站 alicesw.cc /rank/，标签统一简体） */
+/** 爱丽丝书屋排行榜单（主站运营位 JSON API 2026-12 改版；标签统一简体） */
 const RANK_TYPES: RankingType[] = [
-  { key: 'total', label: '总榜' },
-  { key: 'day', label: '今日榜' },
-  { key: 'week', label: '本周榜' },
-  { key: 'month', label: '本月榜' },
+  { key: 'rising', label: '飙升榜' },
+  { key: 'hot', label: '热度榜' },
+  { key: 'serial', label: '连载榜' },
   { key: 'new', label: '新书榜' },
-  { key: 'saves', label: '收藏榜' },
-  { key: 'recommend', label: '推荐榜' },
-  { key: 'complete', label: '完结榜' },
+  { key: 'favorites', label: '收藏榜' },
+  { key: 'words', label: '字数榜' },
 ];
 
 const rankings: RankingCapability = {
