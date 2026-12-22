@@ -131,6 +131,13 @@ export const fetchText = async (url: string, options?: RequestInit, encoding = '
 export const fetchBlob = async (url: string): Promise<Blob> => {
   if (isAbortRequested()) throw abortError();
 
+  // 内联 data: URL（如默认封面 SVG）直接在浏览器里解码，不走代理喵~
+  if (url.startsWith('data:')) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return await response.blob();
+  }
+
   if (url.startsWith('/')) {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);

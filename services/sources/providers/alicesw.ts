@@ -33,7 +33,8 @@ import type { SourceProvider, RankingCapability, RankingEntry, RankingPageData, 
 import { ALICESW_URL, ALICESW_MIRROR_URL } from '../shared/constants';
 import { fetchText, proxifyImage } from '../shared/fetcher';
 import { isRelevant } from '../shared/relevance';
-import { cleanChapterLines } from '../shared/textClean';
+import { cleanChapterLines, stripHtmlToLines } from '../shared/textClean';
+import { buildAliceDefaultCoverDataUrl } from '../shared/aliceCover';
 
 const API = '/api/alice';
 
@@ -106,7 +107,7 @@ const rankings: RankingCapability = {
           title,
           author: String(raw?.author ?? '').trim() || '未知',
           description: String(raw?.description ?? '').trim(),
-          coverUrl: coverUrlOf(String(raw?.cover ?? '')),
+          coverUrl: coverUrlOf(String(raw?.cover ?? '')) || buildAliceDefaultCoverDataUrl(title, bookId),
           tags: Array.isArray(raw?.tags) ? raw.tags.slice(0, 6).map(String) : [],
           status: statusFromLabel(statusLabel),
           detailUrl,
@@ -170,7 +171,7 @@ export const aliceswProvider: SourceProvider = {
           title,
           author,
           description: String(item?.synopsis ?? '').trim(),
-          coverUrl: coverUrlOf(String(item?.cover_url ?? '')),
+          coverUrl: coverUrlOf(String(item?.cover_url ?? '')) || buildAliceDefaultCoverDataUrl(title, bookNo || internalId),
           tags: Array.isArray(item?.tags) ? item.tags.slice(0, 8).map(String) : [],
           status: item?.is_finished === true ? 'Completed' : item?.is_finished === false ? 'Serializing' : 'Unknown',
           detailUrl,
@@ -207,7 +208,7 @@ export const aliceswProvider: SourceProvider = {
         title: novel.title || String(book.title ?? '').trim(),
         author: novel.author && novel.author !== '未知' ? novel.author : String(book.author ?? '').trim() || '未知',
         description: novel.description || String(book.description ?? '').trim(),
-        coverUrl: novel.coverUrl || coverUrlOf(String(book.cover ?? '')),
+        coverUrl: novel.coverUrl || coverUrlOf(String(book.cover ?? '')) || buildAliceDefaultCoverDataUrl(novel.title || String(book.title ?? ''), bookId),
         tags: novel.tags && novel.tags.length ? novel.tags : Array.isArray(book.tags) ? book.tags.slice(0, 6).map(String) : [],
         status: novel.status !== 'Unknown' ? novel.status : statusFromLabel(String(book.statusLabel ?? '')),
         chapters,
@@ -255,8 +256,10 @@ export const aliceswProvider: SourceProvider = {
     const mirror = (chapter.url || '').match(/alicesw\.cc\/book\/(\d+)\/(\d+)(?:_\d+)?\.html/);
     if (mirror) {
       const json = await fetchJson(`?action=mirror-chapter&id=${mirror[1]}&cid=${mirror[2]}`);
-      const content = typeof json?.content === 'string' ? json.content : '';
-      if (!content) throw new Error('[AliceSw] 镜像章节正文为空');
+      const raw = typeof json?.content === 'string' ? json.content : '';
+      if (!raw) throw new Error('[AliceSw] 镜像章节正文为空');
+      // 镜像正文已是纯文本；万一带了 HTML 标签，先剥干净再入库喵~
+      const content = /<\/?[a-z][^>]*>/i.test(raw) ? stripHtmlToLines(raw).join('\n\n') : raw;
       return content;
     }
 
@@ -265,10 +268,13 @@ export const aliceswProvider: SourceProvider = {
     if (!chapterNo) throw new Error('[AliceSw] 章节链接里没有章节号');
 
     const json = await fetchJson(`?action=chapter&no=${chapterNo}`);
-    const content = typeof json?.content === 'string' ? json.content : '';
-    if (!content) throw new Error('[AliceSw] 章节正文为空');
+    const raw = typeof json?.content === 'string' ? json.content : '';
+    if (!raw) throw new Error('[AliceSw] 章节正文为空');
 
-    const lines = cleanChapterLines(content.split(/\r?\n/))
+    // 主站接口返回的是 HTML（<p>…</p><p><img src="/api/v1/media/…"></p>），
+    // 先剥标签 + 丢图片段落，再走通用残渣清洗喵~
+    const plain = stripHtmlToLines(raw);
+    const lines = cleanChapterLines(plain)
       .map(l => l.trim())
       .filter(l => l.length > 0 && !/^(爱丽丝书屋|alicesw\.com|www\.alicesw\.com)$/i.test(l));
     return lines.join('\n\n');

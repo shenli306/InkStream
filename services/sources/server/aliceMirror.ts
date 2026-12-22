@@ -8,7 +8,7 @@
  *   fetchMirrorBook      → /book/<id>.html + /index/<id>/?page=1..N（50 章/页）
  *   fetchMirrorChapter   → /book/<id>/<cid>.html + _2.html/_3.html…（同一章的分页）
  */
-import { cleanChapterLines } from '../shared/textClean';
+import { cleanChapterLines, stripHtmlToLines } from '../shared/textClean';
 
 export const ALICE_MIRROR_BASE = 'https://www.alicesw.cc';
 
@@ -393,7 +393,11 @@ export async function fetchMirrorChapter(
     sub = nextSub;
   }
 
-  const cleaned = cleanChapterLines(lines.map((l) => l.trim())).filter((l) => l.length > 0);
+  // 镜像页有时把正文当「文本」吐出，textContent 里会留下字面量 <p><img …></p>；
+  // 检测到标签就整段按 HTML 剥一遍喵~
+  const joined = lines.map((l) => l.trim()).filter((l) => l.length > 0).join('\n');
+  const plain = /<\/?[a-z][^>]*>/i.test(joined) ? stripHtmlToLines(joined) : joined.split('\n');
+  const cleaned = cleanChapterLines(plain.map((l) => l.trim())).filter((l) => l.length > 0);
   if (cleaned.length === 0) throw new Error('[AliceMirror] 章节正文为空');
   return { title, content: cleaned.join('\n\n') };
 }

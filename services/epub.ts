@@ -55,7 +55,11 @@ export const generateEpub = async (novel: Novel, coverBlob?: Blob): Promise<Blob
   if (coverBlob) {
     const mime = coverBlob.type || 'image/jpeg';
     // 扩展名必须跟 media-type 一致，否则 EPUBCheck 与部分阅读器会告警：webp 封面不能还叫 cover.jpg 喵~
-    const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : mime.includes('gif') ? 'gif' : 'jpg';
+    const ext = mime.includes('png') ? 'png'
+      : mime.includes('webp') ? 'webp'
+      : mime.includes('gif') ? 'gif'
+      : mime.includes('svg') ? 'svg'
+      : 'jpg';
     const filename = `cover.${ext}`;
     oebps.file(filename, coverBlob);
     coverItem = `<item id="cover-image" href="${filename}" media-type="${mime}" properties="cover-image"/>`;
