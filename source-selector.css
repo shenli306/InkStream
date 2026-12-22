@@ -408,6 +408,7 @@
 .ss-rank-row:focus-visible,
 .ss-segmented__item:focus-visible,
 .ss-refresh:focus-visible,
+.ss-filter-chip:focus-visible,
 .ss-pager__btn:focus-visible,
 .ss-retry:focus-visible {
   outline: 2px solid rgba(10, 132, 255, 0.9);
@@ -610,6 +611,112 @@
 
 .ss-refresh.is-spinning svg {
   animation: ssSpin 900ms linear infinite;
+}
+
+/* 榜单筛选（周期 / 分类）与说明条：对齐主站排行榜页的 chips + 提示条布局 */
+
+.ss-rank__filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 4px 10px;
+}
+
+.ss-filter-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ss-filter-row__label {
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 28px;
+  letter-spacing: 0.04em;
+  color: var(--ss-secondary);
+  user-select: none;
+}
+
+.ss-filter-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ss-filter-chip {
+  height: 28px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 9px;
+  background: rgba(118, 118, 128, 0.18);
+  color: rgba(235, 235, 245, 0.68);
+  font-size: 12.5px;
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 180ms ease, color 180ms ease, transform 160ms ease;
+}
+
+.ss-filter-chip:hover {
+  background: rgba(118, 118, 128, 0.3);
+  color: rgba(235, 235, 245, 0.9);
+}
+
+.ss-filter-chip:active {
+  transform: scale(0.95);
+}
+
+.ss-filter-chip.is-active {
+  background: linear-gradient(180deg, #f6ce67 0%, #e2ae3e 100%);
+  color: #2b1d02;
+  font-weight: 600;
+  box-shadow:
+    0 2px 8px rgba(226, 174, 62, 0.26),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.ss-rank-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 4px 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(118, 118, 128, 0.14);
+  color: var(--ss-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ss-rank-note svg {
+  flex: 0 0 auto;
+  margin-top: 3px;
+  opacity: 0.75;
+}
+
+.ss-rank-note__text {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 10px;
+}
+
+.ss-rank-note__time {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--ss-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .ss-rank__scroll {

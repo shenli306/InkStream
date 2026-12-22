@@ -3,13 +3,14 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Info,
   RefreshCw,
   Trophy,
   WifiOff,
 } from 'lucide-react';
 import { PROVIDERS } from '../services/source';
 import type { Novel } from '../types';
-import type { RankingCapability, RankingPageData } from '../services/sources/shared/types';
+import type { RankingCapability, RankingFilters, RankingPageData } from '../services/sources/shared/types';
 
 interface SourceRankingsProps {
   sourceName: string;
@@ -30,8 +31,45 @@ interface PageCacheEntry {
 const pageCache = new Map<string, PageCacheEntry>();
 /** 在途请求：同一榜单同一页同时只会有一个请求（组件 effect 与后台预取共用） */
 const inflightPages = new Map<string, Promise<RankingPageData>>();
+/** 榜单筛选项缓存（按「书源:榜单类型」缓存，周期/分类对整个会话有效） */
+const filtersCache = new Map<string, RankingFilters>();
+const filtersInflight = new Map<string, Promise<RankingFilters | null>>();
 
-const cacheKeyOf = (prefix: string, type: string, page: number): string => `${prefix}:${type}:${page}`;
+const filtersKeyOf = (prefix: string, type: string): string => `${prefix}:${type}`;
+
+const cacheKeyOf = (
+  prefix: string,
+  type: string,
+  page: number,
+  period = '',
+  category = ''
+): string => `${prefix}:${type}:${category || '-'}:${period || '-'}:${page}`;
+
+/** 取某榜单类型的筛选项（缓存 + 在途合并；失败返回 null，不影响榜单本体加载） */
+const loadRankFilters = (
+  ranking: RankingCapability,
+  prefix: string,
+  type: string
+): Promise<RankingFilters | null> => {
+  if (!ranking.getFilters || !type) return Promise.resolve(null);
+  const key = filtersKeyOf(prefix, type);
+  const hit = filtersCache.get(key);
+  if (hit) return Promise.resolve(hit);
+  const running = filtersInflight.get(key);
+  if (running) return running;
+  const task = ranking
+    .getFilters(type)
+    .then((res) => {
+      if (res) filtersCache.set(key, res);
+      return res ?? null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      filtersInflight.delete(key);
+    });
+  filtersInflight.set(key, task);
+  return task;
+};
 
 const readPageCache = (key: string): { entry: PageCacheEntry | null; fresh: boolean } => {
   const entry = pageCache.get(key);
@@ -51,15 +89,20 @@ const loadRankingPage = (
   ranking: RankingCapability,
   prefix: string,
   type: string,
-  page: number
+  page: number,
+  period = '',
+  category = ''
 ): Promise<RankingPageData> => {
-  const key = cacheKeyOf(prefix, type, page);
+  const key = cacheKeyOf(prefix, type, page, period, category);
   const { entry, fresh } = readPageCache(key);
   if (entry && fresh) return Promise.resolve(entry.data);
   const running = inflightPages.get(key);
   if (running) return running;
   const task = ranking
-    .fetchPage(type, page)
+    .fetchPage(type, page, {
+      period: period || undefined,
+      category: category || undefined,
+    })
     .then((res) => {
       writePageCache(key, res);
       return res;
@@ -77,24 +120,31 @@ const prefetchAround = (
   prefix: string,
   currentType: string,
   current: RankingPageData,
-  allTypes: { key: string }[]
+  allTypes: { key: string }[],
+  period = '',
+  category = ''
 ) => {
-  const jobs: Array<{ type: string; page: number }> = [];
-  if (current.totalPages > current.page) jobs.push({ type: currentType, page: current.page + 1 });
-  for (const t of allTypes) {
-    if (t.key !== currentType) jobs.push({ type: t.key, page: 1 });
+  const jobs: Array<{ type: string; page: number; period: string; category: string }> = [];
+  if (current.totalPages > current.page) {
+    jobs.push({ type: currentType, page: current.page + 1, period, category });
+  }
+  // 其他榜单的第一页按默认周期 / 全部分类预热（切榜单后不带筛选时才能直接命中）
+  if (!category && !period) {
+    for (const t of allTypes) {
+      if (t.key !== currentType) jobs.push({ type: t.key, page: 1, period: '', category: '' });
+    }
   }
   if (jobs.length === 0) return;
   const run = (index: number) => {
     if (index >= jobs.length) return;
     const job = jobs[index];
     const next = () => setTimeout(() => run(index + 1), 120);
-    const { fresh } = readPageCache(cacheKeyOf(prefix, job.type, job.page));
+    const { fresh } = readPageCache(cacheKeyOf(prefix, job.type, job.page, job.period, job.category));
     if (fresh) {
       next();
       return;
     }
-    const task = loadRankingPage(ranking, prefix, job.type, job.page);
+    const task = loadRankingPage(ranking, prefix, job.type, job.page, job.period, job.category);
     task.then(next, next);
   };
   // 稍等一拍再开始，别和当前页的渲染抢带宽
@@ -118,8 +168,13 @@ const friendlyRankError = (raw: unknown): string => {
 interface RankingViewMemory {
   type: string;
   page: number;
+  period: string;
+  category: string;
 }
 const viewMemory = new Map<string, RankingViewMemory>();
+
+/** 周期 key → 空态标题里的时间说法（与主站一致：total / 无周期没有前缀） */
+const PERIOD_TIME_LABELS: Record<string, string> = { day: '昨日', week: '近 7 天', month: '近 30 天' };
 
 const prettyStatus = (label: string): string => {
   const s = (label || '').trim();
@@ -139,20 +194,32 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   const types = useMemo(() => ranking?.types ?? [], [ranking]);
   const cachePrefix = provider?.key || sourceName;
 
-  // 上次离开时停留的榜单类型 / 页码（没有或类型已失效就回到默认第一个榜单第一页）喵~
+  // 上次离开时停留的榜单类型 / 页码 / 周期 / 分类（没有或类型已失效就回到默认第一个榜单第一页）喵~
   const initialView = useMemo(() => {
     const mem = viewMemory.get(cachePrefix);
     const savedType = mem && types.some((t) => t.key === mem.type) ? mem.type : types[0]?.key ?? '';
-    const savedPage = mem && savedType === mem.type ? Math.max(1, Math.floor(Number(mem.page) || 1)) : 1;
-    return { type: savedType, page: savedPage };
+    const sameType = !!mem && savedType === mem.type;
+    const savedPage = sameType ? Math.max(1, Math.floor(Number(mem.page) || 1)) : 1;
+    const savedPeriod = sameType && typeof mem.period === 'string' ? mem.period : '';
+    const savedCategory = sameType && typeof mem.category === 'string' ? mem.category : '';
+    return { type: savedType, page: savedPage, period: savedPeriod, category: savedCategory };
   }, [cachePrefix, types]);
 
   const [type, setType] = useState<string>(() => initialView.type);
   const [page, setPage] = useState<number>(() => initialView.page);
+  const [period, setPeriod] = useState<string>(() => initialView.period);
+  const [category, setCategory] = useState<string>(() => initialView.category);
+  const [filters, setFilters] = useState<RankingFilters | null>(
+    () => filtersCache.get(filtersKeyOf(cachePrefix, initialView.type)) ?? null
+  );
   // 缓存里有就直接用缓存当首屏数据：返回榜单时不再闪骨架、也不再发请求喵~
   const [data, setData] = useState<RankingPageData | null>(() => {
     if (!ranking || !initialView.type) return null;
-    return readPageCache(cacheKeyOf(cachePrefix, initialView.type, initialView.page)).entry?.data ?? null;
+    return (
+      readPageCache(
+        cacheKeyOf(cachePrefix, initialView.type, initialView.page, initialView.period, initialView.category)
+      ).entry?.data ?? null
+    );
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -161,16 +228,39 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   const segRef = useRef<HTMLDivElement | null>(null);
   const [thumb, setThumb] = useState({ left: 0, width: 0 });
 
-  // 记住当前停留在哪个榜单第几页，组件卸载重挂后接着看喵~
+  // 当前高亮的周期：用户显式选的 → 该榜默认周期 → 服务端实际返回的周期
+  const activePeriod = period || filters?.defaultPeriod || data?.period || '';
+
+  // 记住当前停留在哪个榜单第几页、筛了什么，组件卸载重挂后接着看喵~
   useEffect(() => {
     if (!type) return;
-    viewMemory.set(cachePrefix, { type, page });
-  }, [cachePrefix, type, page]);
+    viewMemory.set(cachePrefix, { type, page, period, category });
+  }, [cachePrefix, type, page, period, category]);
+
+  // 拉取当前榜单类型的筛选项（周期 + 分类）；失败就算了，榜单本体照常加载喵~
+  useEffect(() => {
+    if (!ranking || !type) return;
+    const key = filtersKeyOf(cachePrefix, type);
+    const cached = filtersCache.get(key) ?? null;
+    setFilters(cached);
+    if (cached) return;
+    let cancelled = false;
+    loadRankFilters(ranking, cachePrefix, type).then((res) => {
+      if (cancelled || !res) return;
+      setFilters(res);
+      // 记忆里的周期 / 分类若不在新选项里：清空，回落默认周期 / 全部分类
+      setPeriod((p) => (p && !res.periods.some((x) => x.key === p) ? '' : p));
+      setCategory((c) => (c && !res.categories.some((x) => x.key === c) ? '' : c));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ranking, cachePrefix, type]);
 
   // 拉取当前榜单页：新鲜缓存直接命中；过期缓存先展示再后台刷新；同一页在途请求复用喵~
   useEffect(() => {
     if (!ranking || !type) return;
-    const key = cacheKeyOf(cachePrefix, type, page);
+    const key = cacheKeyOf(cachePrefix, type, page, period, category);
     const { entry, fresh } = readPageCache(key);
     let cancelled = false;
 
@@ -186,12 +276,12 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
     setLoading(true);
     if (!entry) setError(null);
 
-    loadRankingPage(ranking, cachePrefix, type, page)
+    loadRankingPage(ranking, cachePrefix, type, page, period, category)
       .then((res) => {
         if (cancelled) return;
         setData(res);
         setError(null);
-        prefetchAround(ranking, cachePrefix, type, res, types);
+        prefetchAround(ranking, cachePrefix, type, res, types, period, category);
       })
       .catch((e: any) => {
         if (cancelled) return;
@@ -208,7 +298,7 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
     return () => {
       cancelled = true;
     };
-  }, [ranking, provider, sourceName, type, page, reloadTick, cachePrefix, types]);
+  }, [ranking, provider, sourceName, type, page, period, category, reloadTick, cachePrefix, types]);
 
   // 分段控件的滑块位置（font / 尺寸变化后重新量一次）喵~
   useEffect(() => {
@@ -237,22 +327,50 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
   }, [type, types.length]);
 
   const peekCached = useCallback(
-    (t: string, p: number): RankingPageData | null =>
-      readPageCache(cacheKeyOf(cachePrefix, t, p)).entry?.data ?? null,
+    (t: string, p: number, per = '', cat = ''): RankingPageData | null =>
+      readPageCache(cacheKeyOf(cachePrefix, t, p, per, cat)).entry?.data ?? null,
     [cachePrefix]
   );
 
   const selectType = useCallback(
     (next: string) => {
       if (next === type) return;
-      const cached = peekCached(next, 1);
+      // 切换榜单：周期回到该榜默认（period='' 由服务端决定），分类保持不变（与主站一致）
+      const cached = peekCached(next, 1, '', category);
       setType(next);
+      setPage(1);
+      setPeriod('');
+      setData(cached);
+      setError(null);
+      setLoading(!cached);
+    },
+    [type, category, peekCached]
+  );
+
+  const selectPeriod = useCallback(
+    (next: string) => {
+      if (next === activePeriod) return;
+      const cached = peekCached(type, 1, next, category);
+      setPeriod(next);
       setPage(1);
       setData(cached);
       setError(null);
       setLoading(!cached);
     },
-    [type, peekCached]
+    [activePeriod, type, category, peekCached]
+  );
+
+  const selectCategory = useCallback(
+    (next: string) => {
+      if (next === category) return;
+      const cached = peekCached(type, 1, period, next);
+      setCategory(next);
+      setPage(1);
+      setData(cached);
+      setError(null);
+      setLoading(!cached);
+    },
+    [category, type, period, peekCached]
   );
 
   const goPage = useCallback(
@@ -261,20 +379,20 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
       if (next < 1) return;
       const max = data?.totalPages ?? 1;
       if (next > max) return;
-      const cached = peekCached(type, next);
+      const cached = peekCached(type, next, period, category);
       setData(cached);
       setError(null);
       setPage(next);
       setLoading(!cached);
     },
-    [data, loading, peekCached, type]
+    [data, loading, peekCached, type, period, category]
   );
 
   const refresh = useCallback(() => {
     if (!ranking || !type) return;
-    pageCache.delete(cacheKeyOf(cachePrefix, type, page));
+    pageCache.delete(cacheKeyOf(cachePrefix, type, page, period, category));
     setReloadTick((t) => t + 1);
-  }, [ranking, type, page, cachePrefix]);
+  }, [ranking, type, page, period, category, cachePrefix]);
 
   if (!ranking) {
     return (
@@ -328,6 +446,71 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
         </button>
       </div>
 
+      {filters && (filters.periods.length > 0 || filters.categories.length > 0) && (
+        <div className="ss-rank__filters" aria-label="榜单筛选">
+          {filters.periods.length > 0 && (
+            <div className="ss-filter-row" role="group" aria-label="周期">
+              <span className="ss-filter-row__label">周期</span>
+              <div className="ss-filter-chips">
+                {filters.periods.map((p) => {
+                  const on = p.key === activePeriod;
+                  return (
+                    <button
+                      key={p.key}
+                      type="button"
+                      className={`ss-filter-chip ${on ? 'is-active' : ''}`}
+                      aria-pressed={on}
+                      onClick={() => selectPeriod(p.key)}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {filters.categories.length > 0 && (
+            <div className="ss-filter-row" role="group" aria-label="分类">
+              <span className="ss-filter-row__label">分类</span>
+              <div className="ss-filter-chips">
+                <button
+                  type="button"
+                  className={`ss-filter-chip ${category === '' ? 'is-active' : ''}`}
+                  aria-pressed={category === ''}
+                  onClick={() => selectCategory('')}
+                >
+                  全部
+                </button>
+                {filters.categories.map((c) => {
+                  const on = c.key === category;
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      className={`ss-filter-chip ${on ? 'is-active' : ''}`}
+                      aria-pressed={on}
+                      onClick={() => selectCategory(c.key)}
+                    >
+                      {c.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(data?.description || data?.updatedText) && !error && (
+        <div className="ss-rank-note">
+          <Info size={14} aria-hidden="true" />
+          <p className="ss-rank-note__text">
+            {data?.description}
+            {data?.updatedText && <span className="ss-rank-note__time">{data.updatedText}</span>}
+          </p>
+        </div>
+      )}
+
       <div className="ss-rank__scroll">
         {error ? (
           <div className="ss-empty">
@@ -357,7 +540,7 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
               </li>
             ))}
           </ul>
-        ) : data ? (
+        ) : data && data.entries.length > 0 ? (
           <ol className="ss-rank-list" start={1}>
             {data.entries.map((entry, index) => {
               const meta = metaLine(entry.novel.author, entry.statusLabel, entry.words);
@@ -429,6 +612,20 @@ export const SourceRankings: React.FC<SourceRankingsProps> = ({ sourceName, onPi
               );
             })}
           </ol>
+        ) : data ? (
+          <div className="ss-empty">
+            <span className="ss-empty__icon" aria-hidden="true">
+              <Trophy size={22} />
+            </span>
+            <p className="ss-empty__title">
+              {`${PERIOD_TIME_LABELS[(data.period ?? activePeriod) || ''] ?? ''}暂无上榜作品`}
+            </p>
+            <p className="ss-empty__desc">
+              {category && filters?.categories.find((c) => c.key === category)
+                ? `「${filters.categories.find((c) => c.key === category)?.label}」分类下暂时没有作品上榜，换个分类或周期看看。`
+                : '这个榜单暂时还没有作品上榜，换个周期或分类看看，或者稍后刷新一次。'}
+            </p>
+          </div>
         ) : null}
       </div>
 

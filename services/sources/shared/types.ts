@@ -9,6 +9,27 @@ export interface RankingType {
   label: string;
 }
 
+/** 榜单筛选项（一个周期或一个分类） */
+export interface RankingFilterOption {
+  key: string;
+  label: string;
+}
+
+/** 榜单筛选条件：周期（日/周/月/总榜，按榜单而定）+ 分类（为空表示「全部」） */
+export interface RankingFetchOptions {
+  period?: string;
+  category?: string;
+}
+
+/** 某个榜单类型可选的周期与分类 */
+export interface RankingFilters {
+  /** 该榜默认周期（无周期维度时为空串） */
+  defaultPeriod: string;
+  periods: RankingFilterOption[];
+  /** 分类列表（不含「全部」，UI 自己补） */
+  categories: RankingFilterOption[];
+}
+
 /** 榜单里的一本书 */
 export interface RankingEntry {
   rank: number;
@@ -28,12 +49,20 @@ export interface RankingPageData {
   entries: RankingEntry[];
   page: number;
   totalPages: number;
+  /** 本次实际生效的周期（可选，仅带筛选的源提供） */
+  period?: string;
+  /** 榜单说明文案（可选） */
+  description?: string;
+  /** 更新节奏文案，如「每小时更新 · 更新于 20:07」（可选） */
+  updatedText?: string;
 }
 
 /** 书源可选的排行榜能力（目前仅爱丽丝书屋提供） */
 export interface RankingCapability {
   types: RankingType[];
-  fetchPage: (type: string, page: number) => Promise<RankingPageData>;
+  fetchPage: (type: string, page: number, options?: RankingFetchOptions) => Promise<RankingPageData>;
+  /** 可选：取某榜单类型的可选周期 / 分类 */
+  getFilters?: (type: string) => Promise<RankingFilters>;
 }
 
 export interface SourceProvider {

@@ -102,7 +102,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 | `/api/browser-cover` | 封面查询（best-effort） |
 | `/api/gbk-search` | 关键词 GBK 编码后转发搜索（完本阁用） |
 | `/api/bqg` | 笔趣阁(GUI) 服务端桥接：apibi.cc 搜索 / 详情 / 目录 / 章节（AES 令牌 `enaes` 换取正文） |
-| `/api/alice` | 爱丽丝书屋服务端桥接：JSON API 搜索 / 目录 / 正文（阅读票据签名 + 密文解码）；`action=rankings` 走主站运营位榜单 JSON API（`/api/v1/operations/blocks`，失败回退 alicesw.cc 镜像 `/rank/` HTML）；`mirror-book` / `mirror-chapter` 走 alicesw.cc 镜像的目录 / 正文 |
+| `/api/alice` | 爱丽丝书屋服务端桥接：JSON API 搜索 / 目录 / 正文（阅读票据签名 + 密文解码）；`action=rankings` 走主站运营位榜单 JSON API（`/api/v1/operations/blocks`，支持 `period` 周期与 `category` 分类筛选）；`action=rank_filters` 返回该榜单的周期 / 分类选项与说明文案；`mirror-book` / `mirror-chapter` 走 alicesw.cc 镜像的目录 / 正文 |
 | `/api/scraper/proxy` · `/api/scraper/extract` · `/api/scraper/gbk-search` | AdaptiveFetcher + SmartSelector 的自适应抓取三件套 |
 
 > 本地书库功能（`/api/list-downloads`、`/api/save-epub`、`/api/cover/[...file]`、`/downloads/[...file]`、`lib/paths.ts`）已移除：Vercel 文件系统只读，该功能在云端不可用。
@@ -117,7 +117,7 @@ sources/huanmengacg.json      Legado 书源规则样例
 | 书库阁 | http://www.shukuge.com | 仅 http；搜索 `/Search?wd=`，详情跳 `www.shukuge.info`；目录 `/book/ID/index.html`；章节页取内层 `#content` 避开嵌套翻页导航 |
 | 笔趣阁(GUI) | https://www.bqgicq.cc → apibi.cc | 旧 HTML 页失效，改走 apibi.cc JSON 接口（经 `/api/bqg`），AES 令牌取正文 |
 | 全本文学 | https://www.qbwx.org | 正则解析，不做 DOM |
-| 爱丽丝书屋 | https://www.alicesw.com | JSON API（经 `/api/alice`）：搜索 `/api/v1/search/books`、目录 `/api/v1/books/{id}/chapters`、正文 `/api/v1/chapters/{no}`；阅读票据签名 + `content_encoded` RC4 变体解码。排行榜单走主站运营位接口 `/api/v1/operations/blocks`（`/api/alice?action=rankings`，失败时回退镜像站 alicesw.cc `/rank/` 旧 HTML）。镜像站 alicesw.cc 还提供镜像书籍的详情 / 目录 / 正文（`mirror-book` / `mirror-chapter`，自动合并同章 `_n.html` 分页） |
+| 爱丽丝书屋 | https://www.alicesw.com | JSON API（经 `/api/alice`）：搜索 `/api/v1/search/books`、目录 `/api/v1/books/{id}/chapters`、正文 `/api/v1/chapters/{no}`；阅读票据签名 + `content_encoded` RC4 变体解码。排行榜单走主站运营位接口 `/api/v1/operations/blocks`（`/api/alice?action=rankings`，支持 `period` 日榜 / 周榜 / 月榜 / 总榜与 `category` 分类筛选），周期与 27 个分类选项来自 `/api/v1/operations/blocks` 与 `/api/v1/categories`（`action=rank_filters`）；说明条文案（更新频率、更新时间）本地按站点同款规则生成。镜像站 alicesw.cc 还提供镜像书籍的详情 / 目录 / 正文（`mirror-book` / `mirror-chapter`，自动合并同章 `_n.html` 分页） |
 
 **代码保留但默认置灰**（`SOURCE_UNAVAILABLE_REASONS`）：顶点小说网（原域名 DNS 失效）。它仍可通过 `getProviderByName` 单独调用。
 
@@ -130,9 +130,9 @@ sources/huanmengacg.json      Legado 书源规则样例
 搜索框输入 `3068` 打开「书源」面板（Apple Settings 风格的分组列表）：
 
 - 每行一个书源：右侧开关控制是否参与聚合搜索（`localStorage` 持久化）；置灰项显示不可用原因。
-- 点击书源行进入该源的**排行榜单**页：顶部滑动分段控件切换榜单类型（爱丽丝书屋：飙升榜 / 热度榜 / 连载榜 / 新书榜 / 收藏榜 / 字数榜），底部上一页 / 下一页翻页，右上角刷新按钮清缓存重拉。
+- 点击书源行进入该源的**排行榜单**页：顶部滑动分段控件切换榜单类型（爱丽丝书屋：飙升榜 / 热度榜 / 连载榜 / 新书榜 / 收藏榜 / 字数榜），下方按站点原样提供**周期**（日榜 / 周榜 / 月榜 / 总榜，按榜单而定）与**分类**（全部 + 27 个站点分类）筛选，以及说明条（上榜规则 + 更新于 HH:mm）；底部上一页 / 下一页翻页，右上角刷新按钮清缓存重拉；切换榜单时周期回到该榜单默认值、分类保留，筛选结果同样按「榜单 + 周期 + 分类 + 页码」缓存与预取，返回榜单时记住上次视野。
 - 点击榜单里的任意书籍：直接进入详情并自动拉取完整目录，点「开始抓取并打包」即可整本下载为 EPUB；详情页的返回按钮会回到刚才的榜单页（「返回书源榜单」），Esc / 返回「书源」可回书源列表。
-- 新增书源榜单：在 `SourceProvider` 上实现可选的 `rankings: RankingCapability`（`types` + `fetchPage(type, page)`，返回 `RankingPageData`）。
+- 新增书源榜单：在 `SourceProvider` 上实现可选的 `rankings: RankingCapability`（`types` + `fetchPage(type, page, options?)`，返回 `RankingPageData`（可带 `period` / `description` / `updatedText`）；可选实现 `getFilters(type)` 返回 `RankingFilters` 提供周期 / 分类选项）。
 
 ## 🛡️ 抓取层
 

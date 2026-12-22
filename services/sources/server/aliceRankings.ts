@@ -67,6 +67,14 @@ export interface AliceMainRankBlock {
   item_count: number;
   sort_order: number;
   is_active: boolean;
+  /** 最近一次榜单计算时间（ISO，来自主站 blocks 接口；快照里没有） */
+  ranked_at?: string;
+  /** 新书榜的「上架 N 天内」阈值 */
+  new_book_days?: number;
+  /** 连载榜只统计连载中作品（published）；空表示不限 */
+  book_status?: string;
+  /** 是否只统计原创作品 */
+  original_only?: boolean;
 }
 
 /**
@@ -74,13 +82,77 @@ export interface AliceMainRankBlock {
  * 站点改版换了块 id 时会在 books 4xx 分支自动刷新覆盖。
  */
 const STATIC_RANK_BLOCKS: AliceMainRankBlock[] = [
-  { id: 20, title: '飙升榜', source: 'rising', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 5, is_active: true },
-  { id: 18, title: '热度榜', source: 'hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 4, is_active: true },
-  { id: 25, title: '连载榜', source: 'hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 3, is_active: true },
-  { id: 19, title: '新书榜', source: 'new_hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 2, is_active: true },
-  { id: 21, title: '收藏榜', source: 'favorites', period: 'total', periods: ['day', 'week', 'month', 'total'], item_count: 12, sort_order: 1, is_active: true },
-  { id: 22, title: '字数榜', source: 'words', period: '', periods: [], item_count: 12, sort_order: 0, is_active: true },
+  { id: 20, title: '飙升榜', source: 'rising', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 5, is_active: true, book_status: '' },
+  { id: 18, title: '热度榜', source: 'hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 4, is_active: true, book_status: '' },
+  { id: 25, title: '连载榜', source: 'hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 3, is_active: true, book_status: 'published' },
+  { id: 19, title: '新书榜', source: 'new_hot', period: 'week', periods: ['day', 'week', 'month'], item_count: 12, sort_order: 2, is_active: true, book_status: '', new_book_days: 30 },
+  { id: 21, title: '收藏榜', source: 'favorites', period: 'total', periods: ['day', 'week', 'month', 'total'], item_count: 12, sort_order: 1, is_active: true, book_status: '' },
+  { id: 22, title: '字数榜', source: 'words', period: '', periods: [], item_count: 12, sort_order: 0, is_active: true, book_status: '' },
 ];
+
+/** 周期 key → 站点文案 */
+const PERIOD_LABELS: Record<string, string> = { day: '日榜', week: '周榜', month: '月榜', total: '总榜' };
+/** 周期 key → 说明文案里的时间说法（与主站排行榜页模块一致） */
+const PERIOD_TIME_LABELS: Record<string, string> = { day: '昨日', week: '近 7 天', month: '近 30 天' };
+/** 飙升榜各周期的最少净增人数（与主站一致） */
+const RISING_MIN: Record<string, number> = { day: 2, week: 3, month: 5 };
+/** 站点按 source 给的周期表（块自身没带 periods 时兜底，与主站前端一致） */
+const SOURCE_PERIODS: Record<string, string[]> = {
+  hot: ['day', 'week', 'month'],
+  new_hot: ['day', 'week', 'month'],
+  rising: ['day', 'week', 'month'],
+  favorites: ['day', 'week', 'month', 'total'],
+  words: [],
+};
+const SOURCE_DEFAULT_PERIOD: Record<string, string> = {
+  hot: 'week',
+  new_hot: 'week',
+  rising: 'week',
+  favorites: 'total',
+};
+
+export interface AliceMainCategory {
+  id: number;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
+/**
+ * 分类快照（GET /api/v1/categories + /rankings 页面初始数据实测，顺序即站点显示顺序）。
+ * 站点分类有改动时会在刷新分支被实时列表覆盖。
+ */
+const STATIC_CATEGORIES: AliceMainCategory[] = [
+  { id: 17, name: '校园', sort_order: 0, is_active: true },
+  { id: 18, name: '玄幻', sort_order: 0, is_active: true },
+  { id: 19, name: '乡村', sort_order: 0, is_active: true },
+  { id: 20, name: '都市', sort_order: 0, is_active: true },
+  { id: 21, name: '乱伦', sort_order: 0, is_active: true },
+  { id: 22, name: '武侠', sort_order: 0, is_active: true },
+  { id: 23, name: '系统', sort_order: 0, is_active: true },
+  { id: 24, name: '穿越', sort_order: 0, is_active: true },
+  { id: 25, name: '科幻', sort_order: 0, is_active: true },
+  { id: 27, name: '同人', sort_order: 0, is_active: true },
+  { id: 28, name: '奇幻', sort_order: 0, is_active: true },
+  { id: 26, name: '明星', sort_order: 13, is_active: true },
+  { id: 7, name: '百合', sort_order: 14, is_active: true },
+  { id: 4, name: '重口', sort_order: 15, is_active: true },
+  { id: 5, name: '反差', sort_order: 16, is_active: true },
+  { id: 3, name: '纯爱', sort_order: 17, is_active: true },
+  { id: 10, name: '伪娘', sort_order: 20, is_active: true },
+  { id: 6, name: '凌辱', sort_order: 21, is_active: true },
+  { id: 11, name: '媚黑', sort_order: 22, is_active: true },
+  { id: 12, name: 'NTR', sort_order: 23, is_active: true },
+  { id: 13, name: '熟女', sort_order: 24, is_active: true },
+  { id: 16, name: '言情', sort_order: 25, is_active: true },
+  { id: 15, name: '调教', sort_order: 26, is_active: true },
+  { id: 30, name: '耽美', sort_order: 27, is_active: true },
+  { id: 2, name: '堕落', sort_order: 28, is_active: true },
+  { id: 29, name: '经典', sort_order: 29, is_active: true },
+  { id: 14, name: '其他', sort_order: 30, is_active: true },
+];
+const CATEGORIES_TTL_MS = 10 * 60_000;
+let categoriesCache: { list: AliceMainCategory[]; at: number } | null = null;
 
 interface BlocksCache {
   blocks: AliceMainRankBlock[];
@@ -93,6 +165,12 @@ export interface AliceMainRankingsResult {
   page: number;
   totalPages: number;
   entries: MirrorRankEntry[];
+  /** 本次实际生效的周期（day/week/month/total；字数榜为空串） */
+  period: string;
+  /** 榜单说明（站点榜单页提示条文案） */
+  description: string;
+  /** 更新节奏文案（实时更新 / 每小时更新 · 更新于 HH:mm） */
+  updatedText: string;
 }
 const rankCache = new Map<string, { at: number; data: AliceMainRankingsResult }>();
 
@@ -310,10 +388,149 @@ export async function fetchMainRankBlocks(force = false): Promise<AliceMainRankB
       item_count: Number(b.item_count) || 0,
       sort_order: Number(b.sort_order) || 0,
       is_active: b.is_active !== false,
+      ranked_at: text(b.ranked_at),
+      new_book_days: b.new_book_days != null ? Number(b.new_book_days) || 30 : undefined,
+      book_status: text(b.book_status),
+      original_only: Boolean(b.original_only),
     }));
   if (blocks.length === 0) throw new Error('[AliceMain] 榜单块列表为空');
   blocksCache = { blocks, at: Date.now() };
   return blocks;
+}
+
+/** 站点分类列表：实时 /api/v1/categories（10 分钟缓存），失败时回落到内置快照 */
+export async function fetchMainCategories(force = false): Promise<AliceMainCategory[]> {
+  if (!force && categoriesCache && Date.now() - categoriesCache.at < CATEGORIES_TTL_MS) {
+    return categoriesCache.list;
+  }
+  try {
+    const json = await fetchJsonWithRetry(`${ALICE_BASE}/api/v1/categories`);
+    const raw: any[] = Array.isArray(json?.data) ? json.data : [];
+    const list: AliceMainCategory[] = raw
+      .filter((c) => c && c.id != null && c.is_active !== false)
+      .map((c) => ({ id: Number(c.id), name: text(c.name), sort_order: Number(c.sort_order) || 0, is_active: true }))
+      .filter((c) => c.name);
+    if (list.length === 0) throw new Error('[AliceMain] 分类列表为空');
+    categoriesCache = { list, at: Date.now() };
+    return list;
+  } catch {
+    return STATIC_CATEGORIES;
+  }
+}
+
+function statusSuffix(bookStatus?: string): string {
+  if (bookStatus === 'published') return ' · 仅统计连载中作品';
+  if (bookStatus === 'completed') return ' · 仅统计已完结作品';
+  return '';
+}
+
+/** 榜单说明文案（与主站排行榜页模块一致） */
+export function rankDescription(block: AliceMainRankBlock, period: string): string {
+  const time = PERIOD_TIME_LABELS[period] || '近期';
+  let base = '';
+  switch (block.source) {
+    case 'hot':
+      base = `按${time}的有效阅读人数、收藏净增和评论人数综合计算，同一读者每本书每天只算一次`;
+      break;
+    case 'new_hot':
+      base = `首次上架 ${block.new_book_days || 30} 天内的新书，按${time}热度排序`;
+      break;
+    case 'rising':
+      base = `${time}收藏净增相对原有收藏的增幅，净增至少 ${RISING_MIN[period] ?? 3} 人才上榜`;
+      break;
+    case 'favorites': {
+      const rawTime = PERIOD_TIME_LABELS[period];
+      base = rawTime ? `${rawTime}新加入书架的人数（已扣除移出）` : '累计加入书架的人数';
+      break;
+    }
+    case 'words':
+      base = '按作品已发布章节的总字数';
+      break;
+    case 'readers':
+      base = `${time}有效阅读人数，登录读者读满 1 分钟计 1 人，游客按 0.3 折算`;
+      break;
+    case 'discussed':
+      base = `${time}发表评论的人数，至少 2 人才上榜`;
+      break;
+    case 'quality':
+      base = '近 30 天新读者中加入书架的比例，新读者不足 5 人的按热度排在后面';
+      break;
+    case 'popular':
+      base = '作品详情累计打开次数';
+      break;
+    case 'latest':
+      base = '按最近一次发布新章节的时间';
+      break;
+    case 'newest':
+      base = '按作品创建时间';
+      break;
+    default:
+      base = '';
+  }
+  return `${base}${block.original_only ? ' · 仅统计原创作品' : ''}${statusSuffix(block.book_status)}`;
+}
+
+const SH_TIME_FMT = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+const SH_DATE_FMT = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit' });
+
+function shDayKey(d: Date | number): string {
+  return SH_DATE_FMT.format(d).replace(/[^\d]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/** 更新节奏文案：实时更新 / 每天更新 / 每小时更新 · 更新于 HH:mm */
+export function rankUpdatedText(block: AliceMainRankBlock, period: string, now: number = Date.now()): string {
+  if (!PERIOD_TIME_LABELS[period]) return '实时更新';
+  if (block.source === 'quality' || period === 'day') return '每天更新';
+  const t = block.ranked_at ? Date.parse(block.ranked_at) : NaN;
+  if (!Number.isFinite(t)) return '每小时更新';
+  const hm = SH_TIME_FMT.format(t);
+  const label = shDayKey(t) === shDayKey(now) ? hm : `${shDayKey(t)} ${hm}`;
+  return `每小时更新 · 更新于 ${label}`;
+}
+
+export interface AliceMainRankFilters {
+  /** 解析后的榜单 key（rising/hot/...） */
+  type: string;
+  title: string;
+  /** 该榜默认周期（无周期维度时为空串） */
+  period: string;
+  periods: { key: string; label: string }[];
+  categories: { key: string; label: string }[];
+  description: string;
+  updatedText: string;
+}
+
+/** 榜单筛选项：周期（按运营位）+ 分类（站点分类列表） */
+export async function fetchMainRankFilters(type: string, period?: string): Promise<AliceMainRankFilters> {
+  const safeType = text(type).toLowerCase() || 'hot';
+  const wantPeriod = text(period).toLowerCase() || undefined;
+  // 先拉一次实时 blocks（10 分钟缓存）：拿到 ranked_at 让说明条能显示「更新于 HH:mm」，
+  // 也顺手预热进程内的块缓存（后续 rankings 请求直接用，不再走静态快照）
+  let live: AliceMainRankBlock[] | null = null;
+  try {
+    live = await fetchMainRankBlocks();
+  } catch {
+    live = null;
+  }
+  const fromLive = live ? resolveRankBlock(safeType, live, wantPeriod) : null;
+  const resolved = fromLive ?? (await resolveBlockForRequest(safeType, wantPeriod));
+  const block = resolved.block;
+  const periodKeys = block.periods.length ? block.periods : SOURCE_PERIODS[block.source] ?? [];
+  const categories = await fetchMainCategories();
+  return {
+    type: resolved.key,
+    title: block.title,
+    period: resolved.period,
+    periods: periodKeys.filter((k) => PERIOD_LABELS[k]).map((k) => ({ key: k, label: PERIOD_LABELS[k] })),
+    categories: categories.map((c) => ({ key: String(c.id), label: c.name })),
+    description: rankDescription(block, resolved.period),
+    updatedText: rankUpdatedText(block, resolved.period),
+  };
 }
 
 /**
@@ -342,12 +559,18 @@ async function resolveBlockForRequest(
   throw new Error(`[AliceMain] 未找到榜单运营位：${type}`);
 }
 
-function buildRankBooksUrl(block: AliceMainRankBlock, periodVal: string, page: number): string {
+function buildRankBooksUrl(
+  block: AliceMainRankBlock,
+  periodVal: string,
+  page: number,
+  categoryVal = ''
+): string {
   const qs = new URLSearchParams();
   qs.set('page', String(page));
   qs.set('page_size', String(PAGE_SIZE));
   if (periodVal) qs.set('period', periodVal);
-  qs.set('zh', 'hans');
+  if (categoryVal) qs.set('category_id', categoryVal);
+  qs.set('guest', '1');
   return `${ALICE_BASE}/api/v1/operations/blocks/${block.id}/books?${qs.toString()}`;
 }
 
@@ -356,12 +579,14 @@ const isBlockConfigError = (status: number): boolean => status === 400 || status
 export async function fetchMainRankings(
   type: string,
   page: number,
-  period?: string
+  period?: string,
+  category?: string
 ): Promise<AliceMainRankingsResult> {
   const safePage = Math.max(1, Math.floor(Number(page) || 1));
   const safeType = text(type).toLowerCase() || 'hot';
   const safePeriod = text(period).toLowerCase();
-  const cacheKey = `${safeType}:${safePeriod}:${safePage}`;
+  const safeCategory = /^\d+$/.test(text(category)) ? text(category) : '';
+  const cacheKey = `${safeType}:${safePeriod}:${safeCategory}:${safePage}`;
 
   const hit = rankCache.get(cacheKey);
   if (hit && Date.now() - hit.at < RANK_TTL_MS) {
@@ -371,7 +596,7 @@ export async function fetchMainRankings(
   let resolved = await resolveBlockForRequest(safeType, safePeriod || undefined);
   let json: any;
   try {
-    json = await fetchJsonWithRetry(buildRankBooksUrl(resolved.block, resolved.period, safePage));
+    json = await fetchJsonWithRetry(buildRankBooksUrl(resolved.block, resolved.period, safePage, safeCategory));
   } catch (e: any) {
     const status = Number(e?.status) || 0;
     if (!isBlockConfigError(status)) throw e;
@@ -380,7 +605,7 @@ export async function fetchMainRankings(
     const retry = fresh ? resolveRankBlock(safeType, fresh, safePeriod || undefined) : null;
     if (!retry) throw e;
     resolved = retry;
-    json = await fetchJsonWithRetry(buildRankBooksUrl(retry.block, retry.period, safePage));
+    json = await fetchJsonWithRetry(buildRankBooksUrl(retry.block, retry.period, safePage, safeCategory));
   }
 
   const data = json?.data || {};
@@ -390,19 +615,21 @@ export async function fetchMainRankings(
     const entry = mapRankBook(book, safePage, i);
     if (entry) entries.push(entry);
   });
-  if (entries.length === 0) {
-    throw new Error(`[AliceMain] 榜单「${resolved.block.title || resolved.block.id}」第 ${safePage} 页没有数据`);
-  }
+  // 空结果（某分类下暂无人上榜 / 页码超出范围）是合法响应，返回空页由 UI 显示空态
   const totalPages = Math.max(
     1,
     Math.floor(Number(data.total_pages ?? data.totalPages) || safePage),
     safePage
   );
+  const effPeriod = text(data.period).toLowerCase() || resolved.period;
   const result: AliceMainRankingsResult = {
     type: resolved.key,
     page: safePage,
     totalPages,
     entries,
+    period: effPeriod,
+    description: rankDescription(resolved.block, effPeriod),
+    updatedText: rankUpdatedText(resolved.block, effPeriod),
   };
 
   if (rankCache.size >= RANK_CACHE_MAX) {

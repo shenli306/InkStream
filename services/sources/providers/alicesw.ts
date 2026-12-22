@@ -29,7 +29,15 @@
  *   章节 url 形如 `https://www.alicesw.cc/book/<id>/<cid>.html`。
  */
 import type { Novel, Chapter } from '../../../types';
-import type { SourceProvider, RankingCapability, RankingEntry, RankingPageData, RankingType } from '../shared/types';
+import type {
+  SourceProvider,
+  RankingCapability,
+  RankingEntry,
+  RankingFetchOptions,
+  RankingFilters,
+  RankingPageData,
+  RankingType,
+} from '../shared/types';
 import { ALICESW_URL, ALICESW_MIRROR_URL } from '../shared/constants';
 import { fetchText, proxifyImage } from '../shared/fetcher';
 import { isRelevant } from '../shared/relevance';
@@ -99,11 +107,25 @@ const RANK_TYPES: RankingType[] = [
   { key: 'words', label: '字数榜' },
 ];
 
+/** 筛选项缓存（按榜单 key；失败不缓存，下次访问自动重试） */
+const rankFiltersCache = new Map<string, Promise<RankingFilters>>();
+
+const toOptions = (raw: any): { key: string; label: string }[] =>
+  (Array.isArray(raw) ? raw : [])
+    .map((x: any) => ({ key: String(x?.key ?? '').trim(), label: String(x?.label ?? '').trim() }))
+    .filter((x: { key: string; label: string }) => x.key && x.label);
+
 const rankings: RankingCapability = {
   types: RANK_TYPES,
-  fetchPage: async (type: string, page: number): Promise<RankingPageData> => {
+  fetchPage: async (type: string, page: number, options?: RankingFetchOptions): Promise<RankingPageData> => {
     const safePage = Math.max(1, Math.floor(Number(page) || 1));
-    const json = await fetchJson(`?action=rankings&type=${encodeURIComponent(type)}&page=${safePage}`);
+    const qs = new URLSearchParams({ action: 'rankings', type, page: String(safePage) });
+    const period = String(options?.period ?? '').trim();
+    const category = String(options?.category ?? '').trim();
+    if (period) qs.set('period', period);
+    if (category) qs.set('category', category);
+    const json = await fetchJson(`?${qs.toString()}`);
+    if (json && json.ok === false) throw new Error(String(json.error || '[AliceSw] 榜单加载失败'));
     const rawEntries: any[] = Array.isArray(json?.entries) ? json.entries : [];
     const entries: RankingEntry[] = [];
     rawEntries.forEach((raw, i) => {
@@ -132,12 +154,36 @@ const rankings: RankingCapability = {
         updatedAt: String(raw?.updatedAt ?? '').trim(),
       });
     });
-    if (entries.length === 0) throw new Error('[AliceSw] 榜单为空');
+    // 空结果（某分类下暂无上榜作品 / 页码超出范围）是合法响应，交给 UI 显示空态
     return {
       entries,
       page: Number(json?.page) || safePage,
       totalPages: Math.max(1, Number(json?.totalPages) || 1),
+      period: typeof json?.period === 'string' && json.period ? json.period : undefined,
+      description: typeof json?.description === 'string' && json.description ? json.description : undefined,
+      updatedText: typeof json?.updatedText === 'string' && json.updatedText ? json.updatedText : undefined,
     };
+  },
+  getFilters: (type: string): Promise<RankingFilters> => {
+    const key = String(type || '').toLowerCase();
+    let p = rankFiltersCache.get(key);
+    if (!p) {
+      p = fetchJson(`?action=rank_filters&type=${encodeURIComponent(type)}`).then((json) => {
+        if (json && json.ok === false) throw new Error(String(json.error || '[AliceSw] 榜单筛选项加载失败'));
+        const periods = toOptions(json?.periods);
+        const defaultPeriod = String(json?.period ?? '').trim();
+        return {
+          defaultPeriod: periods.some((x) => x.key === defaultPeriod) ? defaultPeriod : periods[0]?.key ?? '',
+          periods,
+          categories: toOptions(json?.categories),
+        };
+      });
+      p.catch(() => {
+        if (rankFiltersCache.get(key) === p) rankFiltersCache.delete(key);
+      });
+      rankFiltersCache.set(key, p);
+    }
+    return p;
   },
 };
 

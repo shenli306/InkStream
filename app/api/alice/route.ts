@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'node:crypto';
 import { signTicket, decodeAliceContent, READER_CLIENT } from '../../../services/sources/shared/aliceCrypto';
 import { fetchMirrorBook, fetchMirrorChapter } from '../../../services/sources/server/aliceMirror';
-import { fetchMainRankings } from '../../../services/sources/server/aliceRankings';
+import { fetchMainRankFilters, fetchMainRankings } from '../../../services/sources/server/aliceRankings';
 
 /**
  * 爱丽丝书屋服务端桥接喵~
@@ -15,8 +15,9 @@ import { fetchMainRankings } from '../../../services/sources/server/aliceRanking
  *                                       content 为空时解开 content_encoded（见 shared/aliceCrypto.ts）
  *
  * 排行榜单：
- *   rankings &type=&page=              → 主站运营位 JSON API（/api/v1/operations/blocks，2026-12 改版），
- *                                       失败时回退镜像站 /rank/ 旧 HTML（alicesw.cc，HTML 渲染）
+ *   rankings      &type=&page=&period=&category= → 主站运营位 JSON API（/api/v1/operations/blocks，2026-12 改版），
+ *                                                 带周期 / 分类筛选，失败直接报错由前端重试
+ *   rank_filters  &type=&period=                 → 该榜单可选的周期 + 站点分类列表 + 说明/更新时间文案
  *   mirror-book &id=                   → /book/<id>.html + /index/<id>/?page=1..N
  *   mirror-chapter &id=&cid=           → /book/<id>/<cid>.html 及同章 _n.html 分页
  */
@@ -307,10 +308,11 @@ export async function GET(req: NextRequest) {
       const type = (sp.get('type') || 'hot').trim();
       const page = Math.max(1, Math.floor(Number(sp.get('page') || 1) || 1));
       const period = (sp.get('period') || '').trim();
+      const category = (sp.get('category') || '').trim();
       // 只走主站 JSON API（运营位）。镜像站 alicesw.cc 的 /rank/ 是旧站的另一份榜单，
       // 回退过去会显示「和网站不一样」的榜单，所以主站失败就直接报错，让前端重试。
       try {
-        const data = await fetchMainRankings(type, page, period || undefined);
+        const data = await fetchMainRankings(type, page, period || undefined, category || undefined);
         return NextResponse.json(
           { ok: true, source: 'main', ...data },
           // 站点每 5 分钟刷新榜单：CDN 缓存 60s，期间后台再验证 300s，重复访问直接命中边缘节点
@@ -318,6 +320,21 @@ export async function GET(req: NextRequest) {
         );
       } catch (mainErr: any) {
         throw new Error(`榜单加载失败：${mainErr?.message || mainErr}`);
+      }
+    }
+
+    if (action === 'rank_filters') {
+      const type = (sp.get('type') || 'hot').trim();
+      const period = (sp.get('period') || '').trim();
+      try {
+        const data = await fetchMainRankFilters(type, period || undefined);
+        return NextResponse.json(
+          { ok: true, ...data },
+          // 分类/周期是站点配置级数据，变化很慢：CDN 缓存 10 分钟，再验证 30 分钟
+          { headers: { 'Cache-Control': 'public, s-maxage=600, stale-while-revalidate=1800' } }
+        );
+      } catch (err: any) {
+        throw new Error(`榜单筛选项加载失败：${err?.message || err}`);
       }
     }
 
