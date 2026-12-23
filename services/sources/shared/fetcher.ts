@@ -41,7 +41,12 @@ export const getRequestUrls = (targetUrl: string): string[] => {
   return sameOrigin ? [targetUrl] : [apiProxyUrl, targetUrl];
 };
 
-export const fetchText = async (url: string, options?: RequestInit, encoding = 'utf-8'): Promise<string> => {
+export const fetchText = async (
+  url: string,
+  options?: RequestInit,
+  encoding = 'utf-8',
+  timeoutMs = 30000
+): Promise<string> => {
   if (isAbortRequested()) throw abortError();
 
   if (url.startsWith('/')) {
@@ -51,7 +56,8 @@ export const fetchText = async (url: string, options?: RequestInit, encoding = '
     // 上游某次卡住时浏览器连接会被一直占着，下载进度就停在那里喵~
     const external = activeAbortSignal;
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 30000);
+    // 批量章节请求（16 章一批）在慢出口上可能跑十几秒，调用方可传更长的 timeoutMs 喵~
+    const timeoutId = setTimeout(() => controller.abort(), Math.max(1000, timeoutMs));
     const onExternalAbort = () => controller.abort();
     if (external) {
       if (external.aborted) controller.abort();

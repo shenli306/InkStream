@@ -384,7 +384,8 @@ export const downloadAndParseNovel = async (
     const useBatch = !!batchGet && batchChapters.length >= 6;
     if (useBatch && batchGet) {
       const BATCH_SIZE = 16;
-      const batchLimit = pLimit(isBqgui ? 2 : 3);
+      // 爱丽丝从 Vercel 出口访问上游时并发容忍度低：同时在途的批次压到 2 个（×3 路服务端并发 = 6 路上游）喵~
+      const batchLimit = pLimit(isBqgui ? 2 : isAlicesw ? 2 : 3);
       const batches: Chapter[][] = [];
       for (let i = 0; i < batchChapters.length; i += BATCH_SIZE) {
         batches.push(batchChapters.slice(i, i + BATCH_SIZE));
@@ -441,7 +442,7 @@ export const downloadAndParseNovel = async (
       const failedChapters = novel.chapters.filter(c => c.content === "获取失败");
       let recovered = 0;
       let idx = 0;
-      const retryLimit = pLimit(4);
+      const retryLimit = pLimit(isAlicesw ? 3 : 4);
       const retryPercent = () => Math.floor(((completed - failedCount) / novel.chapters.length) * 100);
       await Promise.all(
         failedChapters.map(chapter => retryLimit(async () => {

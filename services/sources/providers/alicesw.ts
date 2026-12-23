@@ -69,8 +69,10 @@ const coverUrlOf = (raw: string): string => {
   return proxifyImage(s.startsWith('http') ? s : `${ALICESW_URL}${s.startsWith('/') ? '' : '/'}${s}`);
 };
 
-const fetchJson = async (path: string): Promise<any> => {
-  const text = await fetchText(`${API}${path}`);
+const fetchJson = async (path: string, timeoutMs?: number): Promise<any> => {
+  const text = timeoutMs
+    ? await fetchText(`${API}${path}`, undefined, 'utf-8', timeoutMs)
+    : await fetchText(`${API}${path}`);
   try {
     return JSON.parse(text);
   } catch {
@@ -415,13 +417,32 @@ export const aliceswProvider: SourceProvider = {
       pending.push({ no, url });
     }
 
+    /** 单章通道：批量接口整批失败 / 部分失败 / 超时截断时，本批立刻用它补齐（并发 3）喵~ */
+    const fetchOne = async (item: { no: string; url: string }): Promise<void> => {
+      try {
+        const json = await fetchJson(`?action=chapter&no=${item.no}`, 40000);
+        const raw = typeof json?.content === 'string' ? json.content : '';
+        const cleaned = raw ? cleanAliceHtml(raw) : '';
+        if (!cleaned) return;
+        cacheChapterText(item.no, cleaned);
+        out.set(item.url, cleaned);
+      } catch (e) {
+        console.warn(`[AliceSw] single fallback failed (${item.no}):`, e);
+      }
+    };
+
     const CHUNK = 16;
     for (let i = 0; i < pending.length; i += CHUNK) {
       const chunk = pending.slice(i, i + CHUNK);
       let lastErr: any = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const json = await fetchJson(`?action=chapter_batch&nos=${chunk.map((x) => x.no).join(',')}`);
+          // 服务端批量通道自带 25s 截止线，浏览器这边给 55s 预算：
+          // 之前这里沿用 30s 默认超时，慢出口上一批 16 章跑满就被浏览器掐断，整批全记「获取失败」喵~
+          const json = await fetchJson(
+            `?action=chapter_batch&nos=${chunk.map((x) => x.no).join(',')}`,
+            55000
+          );
           const list: any[] = Array.isArray(json?.chapters) ? json.chapters : [];
           for (const item of list) {
             const no = String(item?.no ?? '');
@@ -433,6 +454,13 @@ export const aliceswProvider: SourceProvider = {
             const target = chunk.find((x) => x.no === no);
             if (target) out.set(target.url, cleaned);
           }
+          const failedList: any[] = Array.isArray(json?.failed) ? json.failed : [];
+          if (failedList.length) {
+            console.warn(
+              `[AliceSw] batch partial (${chunk.length} chapters): ${failedList.length} failed, e.g.`,
+              failedList.slice(0, 3)
+            );
+          }
           lastErr = null;
           break;
         } catch (e) {
@@ -441,7 +469,22 @@ export const aliceswProvider: SourceProvider = {
         }
       }
       if (lastErr) {
-        console.warn(`[AliceSw] batch chunk failed (${chunk.length} chapters):`, lastErr);
+        console.warn(
+          `[AliceSw] batch chunk failed (${chunk.length} chapters), falling back to single chapter requests:`,
+          lastErr
+        );
+      }
+      // 批量没拿到的章节（整批失败 / 部分失败 / 服务端截止线截断）→ 本批立即走单章通道补齐，
+      // 不再把整批丢给第二轮「一个个重试」喵~
+      const missing = chunk.filter((x) => !out.has(x.url));
+      if (missing.length) {
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < missing.length) {
+            await fetchOne(missing[cursor++]);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(3, missing.length) }, () => worker()));
       }
     }
     return out;

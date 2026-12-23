@@ -366,10 +366,19 @@ export async function GET(req: NextRequest) {
       }
       const chapters: { no: number; chapter_no: number; title: string; content: string }[] = [];
       const failed: { no: number; error: string }[] = [];
+      // 上游从 Vercel 出口访问时并发容忍度低（24 路并发时整批全挂）：
+      // 服务端并发从 8 降到 3，并设 25s 截止线——到点还没开始的章节直接标失败返回，
+      // 保证一批能在 60s 函数上限内把已经拿到的正文交回去，缺的由前端本批单章兜底喵~
+      const BATCH_WORKERS = Math.min(3, nos.length);
+      const deadline = Date.now() + 25_000;
       let next = 0;
       const worker = async () => {
         while (next < nos.length) {
           const no = nos[next++];
+          if (Date.now() > deadline) {
+            failed.push({ no, error: 'batch deadline exceeded' });
+            continue;
+          }
           try {
             chapters.push(await loadChapterContent(no));
           } catch (e: any) {
@@ -377,7 +386,7 @@ export async function GET(req: NextRequest) {
           }
         }
       };
-      await Promise.all(Array.from({ length: Math.min(8, nos.length) }, () => worker()));
+      await Promise.all(Array.from({ length: BATCH_WORKERS }, () => worker()));
       const order = new Map(nos.map((n, i) => [n, i]));
       chapters.sort((a, b) => (order.get(a.no) ?? 0) - (order.get(b.no) ?? 0));
       return NextResponse.json({ ok: true, chapters, failed }, { headers: { 'Cache-Control': 'no-store' } });
